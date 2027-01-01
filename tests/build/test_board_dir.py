@@ -206,6 +206,25 @@ class BoardDirectory(unittest.TestCase):
         self.assertEqual(refused.returncode, 2)
         self.assertIn('no modules.toml', refused.stderr)
 
+    def test_board_installer_layouts_filter_and_validate(self):
+        board_toml = self.board / 'board.toml'
+        base = board_toml.read_text()
+
+        def load_layouts(snippet):
+            board_toml.write_text(base.replace('[installer]\n', f'[installer]\n{snippet}\n', 1))
+            return subprocess.run(
+                [sys.executable, '-c', 'import json, runpy; print(json.dumps(runpy.run_path("tools/installer/layout.py")["LAYOUTS"]))'],
+                cwd=REPO, env=dict(os.environ, BOARD_DIR=str(self.board)), capture_output=True, text=True)
+
+        ok = load_layouts('layouts = ["android-macos", "macos"]')
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertEqual(json.loads(ok.stdout), ['android-macos', 'macos'])
+        for bad in ('layouts = []', 'layouts = ["macos", "macos"]', 'layouts = ["bogus"]'):
+            with self.subTest(bad=bad):
+                res = load_layouts(bad)
+                self.assertNotEqual(res.returncode, 0)
+                self.assertIn('Invalid [installer] layouts', res.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

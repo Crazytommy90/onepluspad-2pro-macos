@@ -2136,6 +2136,17 @@ class Protocol(unittest.TestCase):
         self.assertTrue(server.installer.resumed)
         self.assertFalse(any(e[0] in ('table', 'format') for e in t.events[len(before):]))
 
+    def test_board_layouts_filter_options_and_reject_unsupported_choice(self):
+        server, sent, _ = self.confirm_install()
+        with mock.patch.object(setup, 'LAYOUTS', ('android-macos', 'macos')):
+            screen = server.layouts()
+            self.assertEqual([o['id'] for o in screen['options']], ['android-macos', 'macos'])
+            server.send(screen)
+            server.handle(dict(action='layout', id='linux-macos'))
+        error = self.check(sent[-1])
+        self.assertEqual(error['screen'], 'error')
+        self.assertIn('Unsupported layout', error['detail'])
+
     def test_change_network_does_not_hide_cleanup_failure(self):
         server, sent, t = self.confirm_install()
         shell = server.options['shell']

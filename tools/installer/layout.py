@@ -41,7 +41,14 @@ MACOS_NAME = 'macos'
 TRIPLET = ('boot_a', 'init_boot_a', 'vendor_boot_a')
 BOOTLOADER = ('abl_a', 'abl_b', 'engineering_cdt_a', 'engineering_cdt_b')
 LAYOUT_SYSTEMS = runpy.run_path(str(REPO / 'boot/menu/config.py'))['LAYOUTS']
-LAYOUTS = tuple(LAYOUT_SYSTEMS)
+if 'layouts' in CFG:
+    _layouts = CFG['layouts']
+    if (not isinstance(_layouts, list) or not _layouts or len(set(_layouts)) != len(_layouts) or
+            any(name not in LAYOUT_SYSTEMS for name in _layouts)):
+        raise ValueError(f'Invalid [installer] layouts: {_layouts!r}')
+    LAYOUTS = tuple(_layouts)
+else:
+    LAYOUTS = tuple(LAYOUT_SYSTEMS)
 PARTITIONS = {'android': ['userdata'], 'linux': [LINUX_ROOTFS_NAME, 'linux_data'], 'macos': [MACOS_NAME]}
 LEAST_GIB = {'android': CFG['android_gib'], 'linux': CFG['linux_root_gib'] + 1, 'macos': CFG['macos_gib']}
 TYPES = {'userdata': ANDROID, LINUX_ROOTFS_NAME: LINUX, 'linux_data': LINUX,

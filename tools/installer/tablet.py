@@ -37,7 +37,7 @@ import build_volumes
 import macos_release
 import store_move
 import system_disk
-from layout import CFG, ESP_NAME, ESP_WRITE, LAYOUT_SYSTEMS, MACOS_NAME, NVRAM_NAME, TYPES, Partition, Table, commands, \
+from layout import CFG, ESP_NAME, ESP_WRITE, LAYOUTS, LAYOUT_SYSTEMS, MACOS_NAME, NVRAM_NAME, TYPES, Partition, Table, commands, \
     LEAST_GIB, give_to_macos, mkfs_esp, need, plan, shares
 from sparse import zero_image
 from transport import ABL_CMDLINE, LocalFastboot, LocalSerial, cmdline_words, quote
@@ -744,7 +744,7 @@ class TabletInstaller(main.Installer):
                  'macOS is not installed here; choose install')
             self.args.layout = self.args.layout or self.installed_layout()
             need(self.args.layout == self.installed_layout(), 'Reinstalling macOS keeps the installed layout')
-        need(self.args.layout in LAYOUT_SYSTEMS, 'Choose a layout')
+        need(self.args.layout in LAYOUTS, 'Choose a layout')
         need(self.region in REGIONS, 'Choose a region')
         self.manifest['layout'] = self.args.layout
         if resumed:

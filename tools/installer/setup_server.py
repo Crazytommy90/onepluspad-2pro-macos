@@ -701,6 +701,7 @@ class Server(tablet.Events):
                 self.history[-1] = self.layouts()   # what Back shows
                 self.send(self.confirm())
         elif kind == 'layout' and screen == 'layouts':
+            need(action['id'] in LAYOUTS, f'Unsupported layout: {action["id"]}')
             self.layout, self.sizes = action['id'], action.get('sizes') or {}
             self.region = action.get('region', self.region)
             self.history[-1] = self.layouts()   # what Back shows

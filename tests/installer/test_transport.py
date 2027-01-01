@@ -281,9 +281,15 @@ class TransportTest(unittest.TestCase):
                 ui = Path(directory) / 'erhai-installer-ui'
                 ui.write_text(f'#!/bin/sh\necho "ui $*"\nexit {status}\n')
                 ui.chmod(0o755)
-                script = (f'PATH={directory}:$PATH\n'
-                          'poweroff() { echo "poweroff $*"; exit; }\nreboot() { echo "reboot $*"; exit; }\n' +
-                          init.replace('/proc/cmdline', f'{directory}/cmdline').replace('/dev/fb0', '/dev/null') +
+                for action in ('poweroff', 'reboot'):
+                    stub = Path(directory) / action
+                    stub.write_text(f'#!/bin/sh\necho "{action} $*"\n')
+                    stub.chmod(0o755)
+                script = (f'PATH={directory}:$PATH\n' +
+                          init.replace('/proc/cmdline', f'{directory}/cmdline')
+                          .replace('/dev/fb0', '/dev/null')
+                          .replace('/bin/poweroff', f'exec {directory}/poweroff')
+                          .replace('/bin/reboot', f'exec {directory}/reboot') +
                           'echo installer\n')
                 run = subprocess.run(['sh', '-c', script], check=True, capture_output=True, text=True)
                 self.assertEqual(run.stdout, want)

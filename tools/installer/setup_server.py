@@ -168,7 +168,8 @@ class Server(tablet.Events):
         self.options = installer_options or {}
         self.net = net
         self.release = release or {}
-        self.reboot_command = reboot or (lambda action: subprocess.run(['sh', '-c', f'sync; {action} -f']))
+        # Invoke /bin/<action> explicitly so BusyBox ash (FEATURE_SH_STANDALONE) does not bypass board wrappers.
+        self.reboot_command = reboot or (lambda action: subprocess.run(['sh', '-c', f'sync; /bin/{action} -f']))
         self.latest_release = latest_release or tablet.latest_release
         self.log = Log()
         self.lock = threading.Lock()

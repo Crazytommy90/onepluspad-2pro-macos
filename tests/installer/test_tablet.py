@@ -2147,6 +2147,19 @@ class Protocol(unittest.TestCase):
         self.assertEqual(error['screen'], 'error')
         self.assertIn('Unsupported layout', error['detail'])
 
+    def test_default_reboot_command_uses_explicit_bin_path(self):
+        sent = []
+        server = setup.Server(sent.append, mark=lambda: None, latest_release=lambda: None)
+        with mock.patch.object(setup.subprocess, 'run') as run:
+            server.reboot_command('reboot')
+            server.reboot_command('poweroff')
+            server.reboot_command('reboot-bootloader')
+        self.assertEqual([c.args[0] for c in run.call_args_list], [
+            ['sh', '-c', 'sync; /bin/reboot -f'],
+            ['sh', '-c', 'sync; /bin/poweroff -f'],
+            ['sh', '-c', 'sync; /bin/reboot-bootloader -f'],
+        ])
+
     def test_change_network_does_not_hide_cleanup_failure(self):
         server, sent, t = self.confirm_install()
         shell = server.options['shell']

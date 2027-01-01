@@ -407,6 +407,75 @@ class SelfImage(unittest.TestCase):
         self.assertIn('erhai.initrd_sha256', rejected.stderr)
         self.assertFalse((self.dir / 'bad-out').exists())
 
+    def test_v4_two_stage_image_unpacks_checks_and_rejects_corruption(self):
+        import struct
+        ib = runpy.run_path(str(REPO / 'tools/installer-build'))
+        s1_root = self.dir / 's1'
+        home = s1_root / 'ram-linux'
+        home.mkdir(parents=True)
+        (home / 'Image.gz').write_bytes(gzip.compress(self.files['Image'], 9, mtime=0))
+        (home / 'initramfs.img').write_bytes(self.files['initramfs.img'])
+        (home / 'phone.dtb').write_bytes(self.files['erhai.dtb'])
+        (home / 'cmdline').write_text(self.line + '\n')
+        cpio_path = self.dir / 's1.cpio'
+        ib['newc'](s1_root, cpio_path)
+        # Non-4-byte-aligned prefix + spurious 070701 magic before the real archive.
+        prefix = b'X' * 13 + b'070701not-an-archive' + b'Y' * 5
+        self.assertNotEqual(len(prefix) % 4, 0)
+        stage1_kernel = gzip.compress(prefix + cpio_path.read_bytes() + b'\0' * 256, 9, mtime=0)
+        header = struct.pack('<8s9I1536sI', b'ANDROID!', len(stage1_kernel), 0, 0, 1584, 0, 0, 0, 0, 4,
+                             b'erhai.installer=1', 0)
+        v4_img = self.dir / 'v4-installer.img'
+        v4_img.write_bytes(header.ljust(4096, b'\0') + stage1_kernel + bytes(-len(stage1_kernel) % 4096))
+
+        env = self.dir / 'v4-env'
+        self.assertEqual(self.run_tool(env, '--from', v4_img).returncode, 0)
+        self.assertEqual({p.name: p.read_bytes() for p in env.iterdir()},
+                         {**self.files, 'cmdline': self.line.encode() + b'\n'})
+        self.assertEqual(self.run_tool(env).returncode, 0)
+
+        env_any = self.dir / 'v4-any'
+        res = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image', env_any, '--from', v4_img, '--any'],
+                             capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual({p.name: p.read_bytes() for p in env_any.iterdir()},
+                         {**self.files, 'cmdline': self.line.encode() + b'\n'})
+
+        short_img = self.dir / 'short.img'
+        short_img.write_bytes(b'ANDROID!short')
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image',
+                                   self.dir / 'short-out', '--from', short_img, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('not an Android boot image', rejected.stderr)
+
+        v3_img = self.dir / 'v3.img'
+        v3_img.write_bytes(struct.pack('<8s9I', b'ANDROID!', 0, 0, 0, 0, 0, 0, 0, 0, 3).ljust(4096, b'\0'))
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image',
+                                   self.dir / 'v3-out', '--from', v3_img, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('unsupported Android boot header version 3', rejected.stderr)
+
+        bad_gzip = self.dir / 'v4-bad-gzip.img'
+        bad_hdr = struct.pack('<8s9I1536sI', b'ANDROID!', 16, 0, 0, 1584, 0, 0, 0, 0, 4, b'', 0)
+        bad_gzip.write_bytes(bad_hdr.ljust(4096, b'\0') + b'not-gzip-payload'.ljust(4096, b'\0'))
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image',
+                                   self.dir / 'v4-bad-out', '--from', bad_gzip, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('not valid gzip', rejected.stderr)
+
+        no_cpio = self.dir / 'v4-no-cpio.img'
+        empty_k = gzip.compress(b'ARM64KERNEL' * 64, 9, mtime=0)
+        no_hdr = struct.pack('<8s9I1536sI', b'ANDROID!', len(empty_k), 0, 0, 1584, 0, 0, 0, 0, 4, b'', 0)
+        no_cpio.write_bytes(no_hdr.ljust(4096, b'\0') + empty_k + bytes(-len(empty_k) % 4096))
+        rejected = subprocess.run([sys.executable, REPO / 'boot/installer/erhai-self-image',
+                                   self.dir / 'v4-nocpio-out', '--from', no_cpio, '--any'],
+                                  capture_output=True, text=True)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertIn('no embedded ram-linux cpio archive', rejected.stderr)
+
 
 class SessionProxy(unittest.TestCase):
     def setUp(self):

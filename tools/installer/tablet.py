@@ -452,7 +452,12 @@ class TabletInstaller(main.Installer):
         version = json.loads((cache / manifest).read_text())['version']
         need(parse_version(version), f'The update package has no version: {version!r}')
         with (cache / image).open('rb') as stream:
-            words = stream.read(576)[64:].split(b'\0', 1)[0].decode()   # of an Android v2 boot image
+            head = stream.read(576)
+        if len(head) >= 44 and head[:8] == b'ANDROID!' and int.from_bytes(head[40:44], 'little') == 4:
+            self_image = runpy.run_path(str(REPO / 'boot/installer/erhai-self-image'))
+            words = self_image['segments']((cache / image).read_bytes())[3].decode()
+        else:
+            words = head[64:].split(b'\0', 1)[0].decode()   # of an Android v2 boot image
         return dict(version=version, image=cache / image, environment=env_directory(version, words), relays=(cache / 'relays').is_file())
 
     def update_held(self):

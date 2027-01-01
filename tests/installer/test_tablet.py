@@ -2904,6 +2904,47 @@ class Confirmed(InstalledTablet):
         self.assertEqual(self.boot(t), ('done', ['update']))
         self.assertNotIn('confirm', [m['screen'] for m in self.sent])
 
+    def test_take_package_reads_cmdline_from_v4_two_stage_installer_image(self):
+        import gzip
+        import struct
+        ib = runpy.run_path(str(REPO / 'tools/installer-build'))
+        initrd_sha = host.sha(b'0.17.0-v4')
+        s1_root = self.dir / 'v4-pkg-s1'
+        home = s1_root / 'ram-linux'
+        home.mkdir(parents=True)
+        (home / 'Image.gz').write_bytes(gzip.compress(b'kernel', 9, mtime=0))
+        (home / 'initramfs.img').write_bytes(b'initrd')
+        (home / 'board.dtb').write_bytes(b'dtb')
+        (home / 'cmdline').write_text(f'erhai.installer=1 erhai.initrd_sha256={initrd_sha}\n')
+        cpio_path = self.dir / 'v4-pkg.cpio'
+        ib['newc'](s1_root, cpio_path)
+        stage1_kernel = gzip.compress(b'K' * 13 + cpio_path.read_bytes(), 9, mtime=0)
+        hdr = struct.pack('<8s9I1536sI', b'ANDROID!', len(stage1_kernel), 0, 0, 1584, 0, 0, 0, 0, 4,
+                          b'erhai.installer=1', 0)
+        v4_image = hdr.ljust(4096, b'\0') + stage1_kernel + bytes(-len(stage1_kernel) % 4096)
+        files = self.package(version='0.17.0')
+        files['installer.img'] = v4_image
+        files['PREBUILT-SHA256SUMS'] = self.listed({k: v for k, v in files.items() if k in (*self.archives, 'prebuilt-manifest.json', 'installer.img')}).encode()
+        t = self.with_package(files)
+        shell = FakeShell(t)
+        probe = tablet.TabletInstaller('update', shell=shell, fastboot=RecordingFastboot(shell, CFG['disk']),
+                                       work=self.dir / 'v4-pkg-work', assembly=self.assembly)
+        probe.connect()
+        pkg = probe.take_package()
+        self.assertEqual(pkg['environment'], f'{tablet.DIR}/0.17.0-{initrd_sha[:8]}')
+
+        # Corrupt v4 image must raise ValueError (Exception), not SystemExit, so setup_server can fall back.
+        bad_v4 = struct.pack('<8s9I1536sI', b'ANDROID!', 16, 0, 0, 1584, 0, 0, 0, 0, 4, b'', 0).ljust(4096, b'\0') + b'bad' * 1024
+        files['installer.img'] = bad_v4
+        files['PREBUILT-SHA256SUMS'] = self.listed({k: v for k, v in files.items() if k in (*self.archives, 'prebuilt-manifest.json', 'installer.img')}).encode()
+        t_bad = self.with_package(files)
+        shell_bad = FakeShell(t_bad)
+        probe_bad = tablet.TabletInstaller('update', shell=shell_bad, fastboot=RecordingFastboot(shell_bad, CFG['disk']),
+                                           work=self.dir / 'v4-bad-work', assembly=self.assembly)
+        probe_bad.connect()
+        with self.assertRaisesRegex(ValueError, 'not valid gzip'):
+            probe_bad.take_package()
+
     def test_the_versions_alone_say_what_is_left_wherever_the_power_goes(self):
         for at in range(1, 100):
             t = self.with_package(self.package())

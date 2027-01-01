@@ -18,10 +18,58 @@ import zlib
 PAGE = 4096
 
 
+def v4_ram_linux(image):
+    """Extract stage 2 (Image.gz, initramfs.img, *.dtb, cmdline) from an Android v4 two-stage installer image
+    (stage 1 gzip kernel with an embedded uncompressed newc cpio containing ram-linux/*)."""
+    ksize = struct.unpack_from('<I', image, 8)[0]
+    try:
+        stage1 = zlib.decompress(image[PAGE:PAGE + ksize], wbits=31)
+    except zlib.error:
+        raise ValueError('installer.img: stage 1 kernel is not valid gzip')
+    wanted = {'ram-linux/Image.gz', 'ram-linux/initramfs.img', 'ram-linux/cmdline'}
+    start = 0
+    while True:
+        pos = stage1.find(b'070701', start)
+        if pos < 0:
+            raise ValueError('installer.img: no embedded ram-linux cpio archive in stage 1 kernel')
+        found, dtbs = {}, []
+        cur = pos
+        ok = False
+        while cur + 110 <= len(stage1) and stage1[cur:cur + 6] == b'070701':
+            try:
+                fields = [int(stage1[cur + 6 + 8 * i:cur + 14 + 8 * i], 16) for i in range(13)]
+            except ValueError:
+                break
+            size, namesize = fields[6], fields[11]
+            if namesize == 0 or cur + 110 + namesize > len(stage1):
+                break
+            name = stage1[cur + 110:cur + 110 + namesize - 1].decode('ascii', 'replace')
+            data_pos = cur + ((110 + namesize + 3) & ~3)
+            if data_pos + size > len(stage1):
+                break
+            if name == 'TRAILER!!!':
+                ok = True
+                break
+            if name in wanted:
+                found[name] = stage1[data_pos:data_pos + size]
+            elif name.startswith('ram-linux/') and name.endswith('.dtb') and '/' not in name[len('ram-linux/'):]:
+                dtbs.append(stage1[data_pos:data_pos + size])
+            cur = data_pos + ((size + 3) & ~3)
+        if ok and wanted <= found.keys() and len(dtbs) == 1:
+            return (found['ram-linux/Image.gz'], found['ram-linux/initramfs.img'],
+                    dtbs[0], found['ram-linux/cmdline'].strip())
+        start = pos + 6
+
+
 def segments(image):
-    """kernel, ramdisk, dtb and cmdline of an Android v2 boot image (tools/boot-hook.py write_v2_boot)."""
-    if image[:8] != b'ANDROID!' or struct.unpack_from('<I', image, 40)[0] != 2:
-        sys.exit('installer.img is not an Android v2 boot image')
+    """kernel_gz, ramdisk, dtb and cmdline of an Android v2 or v4 two-stage boot image."""
+    if len(image) < PAGE or image[:8] != b'ANDROID!':
+        raise ValueError('installer.img is not an Android boot image')
+    version = struct.unpack_from('<I', image, 40)[0]
+    if version == 4:
+        return v4_ram_linux(image)
+    if version != 2:
+        raise ValueError(f'installer.img: unsupported Android boot header version {version}')
     ksize, rsize = struct.unpack_from('<I', image, 8)[0], struct.unpack_from('<I', image, 16)[0]
     dsize = struct.unpack_from('<I', image, 1648)[0]
     up = lambda n: -(-n // PAGE) * PAGE
@@ -51,7 +99,10 @@ def main():
     if args.any:
         if not args.image:
             sys.exit('--any requires --from IMAGE')
-        kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+        try:
+            kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+        except ValueError as err:
+            sys.exit(str(err))
         try:
             kernel = zlib.decompress(kernel_gz, wbits=31)
         except zlib.error:
@@ -75,7 +126,10 @@ def main():
     wanted = {'Image': meta['kernel_sha256'], 'initramfs.img': initrd_sha, 'erhai.dtb': meta['dtb_sha256']}
     if not args.image:
         sys.exit(0 if held(args.directory, wanted, words) else 1)
-    kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+    try:
+        kernel_gz, ramdisk, dtb, cmdline = segments(args.image.read_bytes())
+    except ValueError as err:
+        sys.exit(str(err))
     try:
         kernel = zlib.decompress(kernel_gz, wbits=31)
     except zlib.error:

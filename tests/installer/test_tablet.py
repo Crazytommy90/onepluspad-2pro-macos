@@ -1046,6 +1046,37 @@ class TabletFlows(unittest.TestCase):
                 after = t.table.part('macos_esp')
                 self.assertEqual((before.first, before.last) == (after.first, after.last), stays)
 
+    def test_moving_the_esp_carries_the_running_environment_over(self):
+        """Resizing partitions moves macos_esp; an existing verified environment on the old ESP is carried over in RAM
+        instead of downloading installer.img again, while a corrupt one falls back to download_env."""
+        t, _ = self.install('android-macos', self.tablet(name='carry-env'))
+        before = t.table.part('macos_esp')
+        app = self.installer(t, 'install', 'android-macos', run=1, sizes=dict(android=96))
+        with mock.patch.object(app, 'download_env', side_effect=AssertionError('should reuse carried-over env')):
+            self.run_installer(app)
+        after = t.table.part('macos_esp')
+        self.assertNotEqual((before.first, before.last), (after.first, after.last))
+        self.check_installed(t, 'android-macos', android=96)
+        files = self.esp_files(t)
+        directory = main.menu_config.installer_directory(files[main.MENU].decode())
+        self.assertEqual({name: files.get(f'{directory}/{name}') for name in tablet.ENV}, OWN_ENV)
+
+        # Corrupt the old ESP's environment and move ESP again: must fall back to download_env and leave no RAM copy.
+        store = t.root / 'espfs' / f'sda{t.table.part("macos_esp").number}'
+        (store / directory / 'Image').write_bytes(b'corrupt')
+        app2 = self.installer(t, 'install', 'android-macos', run=2, sizes=dict(android=64))
+        called = []
+        orig_download = app2.download_env
+
+        def record_download(*args, **kwargs):
+            called.append(args[1])
+            return orig_download(*args, **kwargs)
+
+        with mock.patch.object(app2, 'download_env', side_effect=record_download):
+            self.run_installer(app2)
+        self.assertEqual(len(called), 1)
+        self.assertFalse((app2.work / 'own-env').exists())
+
     def test_an_installation_leaves_init_boot_and_vendor_boot_as_they_are(self):
         """Ubuntu's here, with Android's on the ESP that the new GPT takes away: only restore-android writes them."""
         t, _ = self.install('macos')

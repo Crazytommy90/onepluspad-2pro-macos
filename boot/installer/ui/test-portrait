@@ -1,0 +1,216 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-2-Clause-Patent
+"""Exercise the installer touch UI in portrait orientation (1440x3168, aspect-ratio switched,
+branding from release.json) with AddressSanitizer, verifying every screen and action.
+
+test-portrait OUTDIR [INPUTS] [--shots DIR]"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+UI = Path(__file__).resolve().parent
+
+
+def key(row, col, cols=10):
+    """Centre of a key in portrait keyboard: (72, 2088), width 1296, height 880, 5 rows, pad_row 14, pad_col 10."""
+    y = 2088 + row * (164 + 14) + 82
+    w = (1296 - (cols - 1) * 10) / cols
+    x = int(72 + col * (w + 10) + w / 2)
+    return {'tap': [x, y]}
+
+
+def digits(number):
+    """Taps on portrait digit pad: (72, 1070), width 1296, height 920, 4 rows, pad_row 14, pad_col 10."""
+    out = []
+    for d in number:
+        if d == '0':
+            row, x = 3, 72 + 1296 * 3 // 4
+        else:
+            n = int(d)
+            row = (n - 1) // 3
+            col = (n - 1) % 3
+            x = int(72 + col * (425.3 + 10) + 212)
+        y = int(1070 + row * (219.5 + 14) + 110)
+        out.append({'tap': [x, y]})
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('outdir', type=Path)
+    p.add_argument('inputs', nargs='?', type=Path)
+    p.add_argument('--shots', type=Path)
+    args = p.parse_args()
+    out = args.outdir.resolve()
+    inputs = (args.inputs or out / 'inputs').resolve()
+    shots = args.shots.resolve() if args.shots else None
+    if shots:
+        shots.mkdir(parents=True, exist_ok=True)
+    if not (out / 'host/erhai-installer-ui').exists():
+        env = dict(os.environ, CC='cc -fsanitize=address,undefined -fno-sanitize-recover=all -g')
+        subprocess.run([UI / 'build', '--host', '--inputs', inputs, out], check=True, env=env, stdout=subprocess.DEVNULL)
+
+    def shot(name):
+        return [{'shot': str(shots / f'{name}.ppm')}] if shots else []
+
+    device_unknown_batt = {
+        'model': 'PJZ110', 'ram_gb': 12, 'disk_gb': 256,
+        'battery': None, 'charging': False, 'systems': ['android'],
+    }
+    device_installed = {
+        'model': 'PJZ110', 'ram_gb': 12, 'disk_gb': 256,
+        'battery': 64, 'charging': False, 'systems': ['android', 'macos'],
+    }
+    welcome_fresh = {
+        'screen': 'welcome', 'device': device_unknown_batt,
+        'version': '0.2.0', 'macos': '27.3.1 (26C91)',
+        'installed': None, 'modes': ['install'], 'change': None, 'update_check': None,
+    }
+    welcome_installed = {
+        'screen': 'welcome', 'device': device_installed,
+        'version': '0.2.0', 'macos': '27.3.1 (26C91)',
+        'installed': {
+            'version': '0.1.0', 'layout': 'android-macos', 'finished': True,
+            'boot': {'systems': ['macos', 'android'], 'default': 'macos', 'saved': False},
+        },
+        'modes': ['update', 'reinstall-macos', 'resize', 'install', 'restore-android'],
+        'change': None, 'update_check': None,
+    }
+    layouts = {
+        'screen': 'layouts', 'disk_gb': 256,
+        'options': [
+            {'id': 'android-macos', 'parts': [['android', 109, 16], ['macos', 109, 64]]},
+            {'id': 'macos', 'parts': [['macos', 218, 64]]},
+        ],
+        'selected': 'android-macos',
+        'region': 'zh_CN',
+        'regions': ['zh_CN', 'zh_TW', 'en_US', 'en_GB', 'ja_JP', 'ko_KR'],
+    }
+    only_sizes = {
+        'screen': 'layouts', 'disk_gb': 256,
+        'options': [{'id': 'android-macos', 'parts': [['android', 109, 16], ['macos', 109, 64]]}],
+        'selected': 'android-macos', 'region': '', 'regions': [],
+    }
+    wifi = {
+        'screen': 'wifi', 'can_back': True,
+        'networks': [
+            {'ssid': 'Home-5G', 'signal': 4, 'secure': True},
+            {'ssid': '咖啡馆 Wi‑Fi', 'signal': 3, 'secure': False},
+            {'ssid': 'Office-Guest', 'signal': 2, 'secure': True},
+        ],
+        'connecting': None, 'error': None, 'download_mib': 13312,
+    }
+    confirm = {
+        'screen': 'confirm', 'mode': 'update',
+        'erase': [], 'keep': ['android_data', 'android_system', 'macos_data'],
+        'sizes': [['macos', 110], ['android', 109]],
+        'minutes': 3, 'reserved': [], 'change': None, 'target_version': None,
+        'relays': ['gh-proxy.com', 'ghproxy.net', 'gh-proxy.org'],
+    }
+    confirm_installer = {
+        'screen': 'confirm', 'mode': 'update-installer',
+        'erase': [], 'keep': ['android_data', 'android_system', 'macos_data'],
+        'sizes': [], 'minutes': 1, 'reserved': [], 'change': None,
+        'target_version': '0.3.0', 'relays': ['gh-proxy.com', 'ghproxy.net', 'gh-proxy.org'],
+    }
+    progress = {
+        'screen': 'progress', 'battery': None, 'charging': False, 'mode': 'update',
+        'percent': 48, 'eta_s': 120,
+        'steps': [
+            {'id': 'check', 'state': 'done'},
+            {'id': 'download', 'state': 'active', 'done_bytes': 23000000, 'total_bytes': 48000000, 'rate_bps': 12000000},
+            {'id': 'assemble', 'state': 'pending'},
+            {'id': 'boot', 'state': 'pending'},
+        ],
+    }
+    done_resize = {
+        'screen': 'done', 'mode': 'resize', 'reboot_in': 0, 'reserved': [], 'note': None,
+    }
+    done_installer = {
+        'screen': 'done', 'mode': 'update-installer', 'reboot_in': 0, 'reserved': [], 'note': None,
+    }
+    error = {
+        'screen': 'error', 'step': 'download',
+        'detail': 'HTTP 404 while fetching release metadata',
+        'log': 'EFI/erhai-installer/install.log',
+    }
+    charging = {
+        'screen': 'charging', 'battery': 76, 'charging': True, 'filling': True,
+    }
+    host_busy = {'screen': 'host_busy'}
+
+    feed = [
+        welcome_fresh, *shot('01-welcome-fresh'),
+        {'tap': '在这台设备上安装 macOS'}, {'tap': '这台设备'}, {'tap': '一加 13 · PJZ110'},
+        {'tap': '— · 请接上充电器'},
+        {'tap': 'English'}, {'tap': 'Install macOS on this device'}, {'tap': 'This device'},
+        {'tap': '— · connect a charger'},
+        {'tap': '中文'}, {'tap': '开始'},
+        welcome_installed, *shot('02-welcome-installed'),
+        {'tap': '给 macOS 更多空间'},
+        {'tap': '默认系统'}, {'tap': 'Android'}, {'tap': '检查新版本'}, {'tap': '更新到 0.2.0'},
+        layouts, *shot('03-layouts'),
+        {'tap': 'English · US'}, {'tap': '调整大小'}, *shot('04-sizes'),
+        {'press': [720, 530]}, {'move': [600, 530]}, {'release': 1},
+        *digits('80'), {'tap': '继续'},
+        only_sizes, *digits('64'), {'tap': '继续'},
+        {'screen': 'account', 'error': None}, *shot('05-account'),
+        key(2, 0, 9), {'tap': [700, 540]}, key(0, 0, 10), {'tap': [700, 700]}, key(0, 0, 10), {'tap': '继续'},
+        wifi, *shot('06-wifi'),
+        {'tap': 'Home-5G'}, key(2, 0, 9), key(2, 1, 9), {'tap': '连接'},
+        confirm, *shot('07-confirm'),
+        # A third-party mirror stays gated until the user ticks the consent box.
+        {'tap': 'ghproxy.net'}, {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
+        {'tap': '允许第三方镜像加速'}, {'press': '按住 2 秒开始'}, {'wait': 2200}, {'release': 1},
+        confirm_installer, {'tap': '更新到 0.3.0'},
+        progress, *shot('08-progress'),
+        {'tap': '电量 — · 请接上充电器'}, {'tap': '更换网络或下载来源'},
+        done_resize, {'tap': '大小已调整'},
+        done_installer, *shot('09-done-installer'),
+        {'tap': '重启后自动接着更新。'}, {'tap': '重启'},
+        error, *shot('10-error'),
+        {'tap': '请到 github.com/yzddmr6/oneplus13-macos/issues 提 Issue，并附上 ESP 分区里的 EFI/erhai-installer/install.log。'},
+        {'tap': '重试'},
+        charging, *shot('11-charging'),
+        {'tap': '76%'}, {'tap': '正在充电  ·  Charging'}, {'tap': '按电源键开机  ·  Press the power button to start'},
+        host_busy, *shot('12-host-busy'),
+        {'tap': '电脑正在操作这台设备'},
+    ]
+    lines = [json.dumps(m, ensure_ascii=False) for m in feed]
+    command = [
+        out / 'host/erhai-installer-ui', '--headless',
+        '--size', '1440x3168',
+        '--product-zh', '一加 13',
+        '--product-en', 'OnePlus 13',
+        '--repo', 'github.com/yzddmr6/oneplus13-macos',
+        '--font', inputs / 'NotoSansCJKsc-Regular.otf',
+    ]
+    run = subprocess.run(command, input='\n'.join(lines) + '\n', text=True, capture_output=True)
+    got = [json.loads(line) for line in run.stdout.splitlines()]
+    want = [
+        {'action': 'lang', 'value': 'en'},
+        {'action': 'lang', 'value': 'zh'},
+        {'action': 'mode', 'value': 'install'},
+        {'action': 'mode', 'value': 'resize'},
+        {'action': 'default_system', 'value': 'android'},
+        {'action': 'check_update'},
+        {'action': 'mode', 'value': 'update'},
+        {'action': 'layout', 'id': 'android-macos', 'region': 'en_US', 'sizes': {'android': 80}},
+        {'action': 'layout', 'id': 'android-macos', 'region': '', 'sizes': {'android': 64}},
+        {'action': 'account', 'user': 'a', 'password': '1', 'confirm': '1'},
+        {'action': 'wifi_connect', 'ssid': 'Home-5G', 'psk': 'as', 'proxy': ''},
+        {'action': 'confirm', 'source': 'ghproxy.net', 'relays': True},
+        {'action': 'change_network'},
+        {'action': 'reboot'},
+        {'action': 'back'},
+    ]
+    if run.returncode or got != want:
+        sys.exit(f'exit {run.returncode}\n{run.stderr}\ngot  {got}\nwant {want}')
+    print(f'portrait 1440x3168: {len(feed)} lines, {len(got)} actions as expected')
+
+
+if __name__ == '__main__':
+    main()

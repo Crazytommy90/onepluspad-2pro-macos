@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
-/* Screens of the installer. Geometry is in pixels of the 3392x2400 panel (274x193 mm, about
- * 12.4 px/mm): touch targets are at least 120 px (about 9.7 mm). Colours and face follow the
- * boot menu (firmware/boot-manager/UiPicker.c mPal, Noto Sans CJK SC). */
+/* Screens of the installer. Geometry adapts to landscape (3392x2400, 12.4 px/mm) and portrait
+ * (1440x3168, 20.3 px/mm) panels by framebuffer aspect ratio: touch targets are at least 112 px.
+ * Colours and face follow the boot menu (firmware/boot-manager/UiPicker.c mPal, Noto Sans CJK SC). */
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,9 +10,14 @@
 
 #include "ui.h"
 
-#define W 3392
-#define H 2400
-#define M 200
+static int scr_w = 3392;
+static int scr_h = 2400;
+static int portrait;
+static int margin_x = 200;
+
+#define W scr_w
+#define H scr_h
+#define M margin_x
 
 #define C_BG 0x0A0B0E
 #define C_IDLE 0x14161B
@@ -28,12 +33,33 @@
 #define REPO_URL "github.com/yzddmr6/onepluspad-2pro-macos"
 #define LINUX_URL "github.com/yzddmr6/onepluspad-2pro-mainline"
 
+static const char *brand_zh = "一加平板 2 Pro";
+static const char *brand_en = "OnePlus Pad 2 Pro";
+static const char *brand_repo = REPO_URL;
+static int brand_custom;
+
+void ui_set_brand(const struct ui_brand *brand)
+{
+    if (!brand)
+        return;
+    if (brand->product_zh && *brand->product_zh) {
+        brand_zh = brand->product_zh;
+        brand_custom = 1;
+    }
+    if (brand->product_en && *brand->product_en) {
+        brand_en = brand->product_en;
+        brand_custom = 1;
+    }
+    if (brand->repo && *brand->repo)
+        brand_repo = brand->repo;
+}
+
 /* ---- text ---- */
 
 enum {
     S_HEADER, S_FOOTER, S_HERO, S_PROJECT_VERSION, S_START, S_OTHER_LANG, S_THIS_TABLET, S_MODEL,
     S_PRODUCT, S_MEMORY, S_SYSTEMS, S_DEFAULT_SYSTEM, S_AUTO_SAVE, S_SAVED, S_RESTART_NOW, S_NONE,
-    S_BATTERY, S_PLUGGED, S_UNFINISHED,
+    S_BATTERY, S_PLUGGED, S_BATTERY_UNKNOWN, S_UNFINISHED,
     S_MAINTAIN, S_INSTALLED, S_THIS_RELEASE, S_LAYOUT_TITLE, S_RESIZE,
     S_RESIZE_TITLE, S_RESIZE_NOTE, S_RANGE, S_REST, S_REGION, S_CONTINUE, S_BACK, S_WIFI_TITLE,
     S_ACCOUNT, S_USER, S_REPEAT, S_DEFAULT, S_PUBLIC, S_RESERVED, S_BAD_USER, S_BAD_PASSWORD,
@@ -68,6 +94,7 @@ static const char *const STR[S_COUNT][2] = {
     [S_NONE] = { "无", "None" },
     [S_BATTERY] = { "电量", "Battery" },
     [S_PLUGGED] = { "已接电源", "power connected" },
+    [S_BATTERY_UNKNOWN] = { "— · 请接上充电器", "— · connect a charger" },
     [S_MAINTAIN] = { "安装与更新", "Install and update" },
     [S_INSTALLED] = { "已安装 %s · %s", "Installed %s · %s" },
     [S_UNFINISHED] = { "上次没有装完 · %s", "Not finished last time · %s" },
@@ -228,10 +255,60 @@ static int lang;
 
 #define T(s) STR[s][lang]
 
+static const char *brand_product(void)
+{
+    return lang ? brand_en : brand_zh;
+}
+
+static const char *text_hero(void)
+{
+    if (!brand_custom)
+        return T(S_HERO);
+    return lang ? "Install macOS on this device" : "在这台设备上安装 macOS";
+}
+
+static const char *text_this_device(void)
+{
+    if (!brand_custom)
+        return T(S_THIS_TABLET);
+    return lang ? "This device" : "这台设备";
+}
+
+static const char *text_host_busy(void)
+{
+    if (!brand_custom)
+        return T(S_HOST_BUSY_TITLE);
+    return lang ? "A computer is working on this device" : "电脑正在操作这台设备";
+}
+
+static const char *text_unmarked(void)
+{
+    if (!brand_custom)
+        return T(S_UNMARKED);
+    return lang ? "Slot A could not be marked as started successfully. The device starts as usual; if it later stops "
+                  "in fastboot, run on a computer:\nfastboot --set-active=a\nfastboot reboot"
+                : "没能把 A 槽标记为“启动成功”。设备照常启动；以后如果停在 fastboot，在电脑上运行：\n"
+                  "fastboot --set-active=a\nfastboot reboot";
+}
+
+static const char *text_slot_b(void)
+{
+    if (!brand_custom)
+        return T(S_SLOT_B);
+    return lang ? "Android is in slot B, which only the bootloader can switch to. The device restarts into fastboot; "
+                  "run on a computer:\nfastboot --set-active=b\nfastboot reboot"
+                : "Android 在 B 槽，要由引导程序切换。重启后设备停在 fastboot，在电脑上运行：\n"
+                  "fastboot --set-active=b\nfastboot reboot";
+}
+
 static const char *name_of(const struct name *t, const char *id)
 {
     if (!id)
         return "";
+    if (brand_custom && t == DATA_NAMES && !strcmp(id, "all"))
+        return lang ? "Everything on this device" : "这台设备上的全部数据";
+    if (brand_custom && t == STEP_NAMES && !strcmp(id, "check"))
+        return lang ? "Check the device" : "检查设备";
     for (; t->id; t++)
         if (!strcmp(t->id, id))
             return (lang && t->en) ? t->en : t->zh;
@@ -266,7 +343,8 @@ static void send_action(const char *action, const char *k1, const char *v1, cons
 /* ---- widgets ---- */
 
 enum { F36, F44, F52, F64, F96, F128, F300, F_COUNT };
-static const int FONT_PX[F_COUNT] = { 36, 44, 52, 64, 96, 128, 300 };
+static const int FONT_PX_LAND[F_COUNT] = { 36, 44, 52, 64, 96, 128, 300 };
+static const int FONT_PX_PORT[F_COUNT] = { 34, 40, 48, 56, 74, 92, 230 };
 static lv_font_t *font[F_COUNT];
 
 static lv_obj_t *root;
@@ -363,10 +441,13 @@ static void hline(lv_obj_t *p, int w)
 
 static void frame(void)
 {
-    lv_obj_t *l = text(root, T(S_HEADER), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, M, 38);
+    char buf[256];
+    snprintf(buf, sizeof buf, lang ? "%s · macOS Installer" : "%s · macOS 安装", brand_product());
+    lv_obj_t *l = text(root, buf, F44, C_MUTED, 0);
+    lv_obj_set_pos(l, M, portrait ? 44 : 38);
     box(root, 0, 138, W, 2, C_BDR, -1, 0, 0);
-    l = text(root, T(S_FOOTER), F44, C_MUTED, 0);
+    snprintf(buf, sizeof buf, "© yzddmr6 · %s", brand_repo);
+    l = text(root, buf, F44, C_MUTED, 0);
     lv_obj_align(l, LV_ALIGN_BOTTOM_MID, 0, -48);
 }
 
@@ -442,9 +523,9 @@ static const char *layout_text(const char *id, char *buf, size_t n)
     return buf;
 }
 
-static void device_row(lv_obj_t *card, const char *label, const char *value, uint32_t color)
+static void device_row(lv_obj_t *card, const char *label, const char *value, uint32_t color, int rw)
 {
-    lv_obj_t *row = box(card, 0, 0, 1112, 128, -1, -1, 0, 0);
+    lv_obj_t *row = box(card, 0, 0, rw, portrait ? 104 : 128, -1, -1, 0, 0);
     lv_obj_t *l = text(row, label, F44, C_MUTED, 0);
     lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
     l = text(row, value, F52, color, 0);
@@ -485,8 +566,19 @@ static void on_poweroff(lv_event_t *e)
     send_action("poweroff", NULL, NULL, NULL, NULL);
 }
 
+static int battery_unknown_unplugged(const cJSON *m)
+{
+    double battery = jnum(m, "battery", -1);
+    int plugged = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "charging"));
+    return (battery < 0 || battery > 100) && !plugged;
+}
+
 static void battery_text(const cJSON *m, char *out, size_t size)
 {
+    if (battery_unknown_unplugged(m)) {
+        snprintf(out, size, "%s", T(S_BATTERY_UNKNOWN));
+        return;
+    }
     char value[16] = "—";
     double battery = jnum(m, "battery", -1);
     if (battery >= 0 && battery <= 100)
@@ -511,106 +603,155 @@ static void build_welcome(const cJSON *m)
     const char *version = jstr(m, "version") ? jstr(m, "version") : "";
     const char *macos = jstr(m, "macos") ? jstr(m, "macos") : "";
 
-    lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 28);
-    lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
+    int pw = W - 2 * M;
+    lv_obj_t *container = root;
+    if (portrait) {
+        container = box(root, M, 160, pw, H - 160 - 108, -1, -1, 0, 0);
+        lv_obj_set_scrollable(container, true);
+        lv_obj_set_scroll_dir(container, LV_DIR_VER);
+        lv_obj_set_flex_flow(container, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(container, 32, 0);
+        lv_obj_set_style_pad_bottom(container, 24, 0);
+    }
+
+    lv_obj_t *left = stack(container, LV_FLEX_FLOW_COLUMN, portrait ? 20 : 28);
+    if (portrait)
+        lv_obj_set_width(left, pw);
+    else
+        lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
+    int left_w = portrait ? pw : 1560;
+    int card_mode_w = portrait ? pw : 1500;
     if (!cJSON_IsObject(installed)) {
-        text(left, T(S_HERO), F128, C_FG, 1560);
+        text(left, text_hero(), F128, C_FG, left_w);
         box(left, 0, 0, 1, 12, -1, -1, 0, 0);
         snprintf(a, sizeof a, "macOS %s", macos);
         text(left, a, F64, C_FG, 0);
         snprintf(a, sizeof a, T(S_PROJECT_VERSION), version);
         text(left, a, F44, C_MUTED, 0);
-        box(left, 0, 0, 1, 100, -1, -1, 0, 0);
-        lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 40);
+        box(left, 0, 0, 1, portrait ? 28 : 100, -1, -1, 0, 0);
         const cJSON *first = cJSON_GetArrayItem(modes, 0);
-        button(row, 520, 150, T(S_START), 1, on_mode, (void *)(cJSON_IsString(first) ? first->valuestring : "install"));
-        button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
-        button(row, 360, 150, T(S_REBOOT_MENU), 0, on_reboot, NULL);
+        void *first_mode = (void *)(cJSON_IsString(first) ? first->valuestring : "install");
+        if (portrait) {
+            button(left, pw, 156, T(S_START), 1, on_mode, first_mode);
+            lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 24);
+            int hw = (pw - 24) / 2;
+            button(row, hw, 136, T(S_OTHER_LANG), 0, on_lang, NULL);
+            button(row, hw, 136, T(S_REBOOT_MENU), 0, on_reboot, NULL);
+        } else {
+            lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 40);
+            button(row, 520, 150, T(S_START), 1, on_mode, first_mode);
+            button(row, 360, 150, T(S_OTHER_LANG), 0, on_lang, NULL);
+            button(row, 360, 150, T(S_REBOOT_MENU), 0, on_reboot, NULL);
+        }
     } else {
-        text(left, T(S_MAINTAIN), F128, C_FG, 1560);
+        text(left, T(S_MAINTAIN), F128, C_FG, left_w);
         layout_text(jstr(installed, "layout"), b, sizeof b);
         int finished = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(installed, "finished"));
         if (finished)
             snprintf(a, sizeof a, T(S_INSTALLED), jstr(installed, "version") ? jstr(installed, "version") : "", b);
         else
             snprintf(a, sizeof a, T(S_UNFINISHED), b);
-        text(left, a, F44, C_MUTED, 0);
+        text(left, a, F44, C_MUTED, portrait ? pw : 0);
         snprintf(a, sizeof a, T(S_THIS_RELEASE), version, macos);
-        text(left, a, F44, C_MUTED, 0);
-        box(left, 0, 0, 1, 40, -1, -1, 0, 0);
+        text(left, a, F44, C_MUTED, portrait ? pw : 0);
+        box(left, 0, 0, 1, portrait ? 12 : 40, -1, -1, 0, 0);
         const cJSON *it;
         cJSON_ArrayForEach(it, modes) {
             if (!cJSON_IsString(it))
                 continue;
-            lv_obj_t *card = box(left, 0, 0, 1500, 190, C_IDLE, C_BDR, 2, 24);
+            lv_obj_t *card = box(left, 0, 0, card_mode_w, portrait ? LV_SIZE_CONTENT : 190, C_IDLE, C_BDR, 2, 24);
             lv_obj_set_clickable(card, true);
             lv_obj_set_style_bg_color(card, lv_color_hex(C_SEL), LV_STATE_PRESSED);
             lv_obj_set_style_border_color(card, lv_color_hex(C_BDR_SEL), LV_STATE_PRESSED);
             lv_obj_add_event_cb(card, on_mode, LV_EVENT_CLICKED, it->valuestring);
             snprintf(a, sizeof a, name_of(MODE_NAMES, it->valuestring), version);
-            lv_obj_t *l = text(card, a, F64, C_FG, 0);
-            lv_obj_set_pos(l, 56, 22);
             const char *change = strcmp(it->valuestring, "update") ? NULL : change_text(m, b, sizeof b);
-            l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
-            lv_obj_set_pos(l, 56, 112);
+            if (portrait) {
+                lv_obj_set_style_pad_hor(card, 40, 0);
+                lv_obj_set_style_pad_ver(card, 24, 0);
+                lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+                lv_obj_set_style_pad_row(card, 10, 0);
+                text(card, a, F64, C_FG, card_mode_w - 80);
+                text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, card_mode_w - 80);
+            } else {
+                lv_obj_t *l = text(card, a, F64, C_FG, 0);
+                lv_obj_set_pos(l, 56, 22);
+                l = text(card, change ? change : name_of(MODE_NOTES, it->valuestring), F44, C_MUTED, 0);
+                lv_obj_set_pos(l, 56, 112);
+            }
         }
-        box(left, 0, 0, 1, 12, -1, -1, 0, 0);
-        lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 32);
-        button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
-        if (finished)   /* an installation that stopped is carried on first */
-            button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
-        button(row, 360, 130, T(saved ? S_RESTART_NOW : S_REBOOT_MENU), 0, on_reboot, NULL);
+        box(left, 0, 0, 1, portrait ? 8 : 12, -1, -1, 0, 0);
+        if (portrait) {
+            lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 20);
+            int cols = finished ? 3 : 2;
+            int bw = (pw - (cols - 1) * 20) / cols;
+            button(row, bw, 132, T(S_OTHER_LANG), 0, on_lang, NULL);
+            if (finished)
+                button(row, bw, 132, T(S_CHECK_UPDATE), 0, on_action, "check_update");
+            button(row, bw, 132, T(saved ? S_RESTART_NOW : S_REBOOT_MENU), 0, on_reboot, NULL);
+        } else {
+            lv_obj_t *row = stack(left, LV_FLEX_FLOW_ROW, 32);
+            button(row, 360, 130, T(S_OTHER_LANG), 0, on_lang, NULL);
+            if (finished)   /* an installation that stopped is carried on first */
+                button(row, 480, 130, T(S_CHECK_UPDATE), 0, on_action, "check_update");
+            button(row, 360, 130, T(saved ? S_RESTART_NOW : S_REBOOT_MENU), 0, on_reboot, NULL);
+        }
         const cJSON *uc = cJSON_GetObjectItemCaseSensitive(m, "update_check");
         const char *st = jstr(uc, "state");
         if (st && !strcmp(st, "checking")) {
-            text(left, T(S_CHECKING), F44, C_MUTED, 1500);
+            text(left, T(S_CHECKING), F44, C_MUTED, card_mode_w);
         } else if (st && !strcmp(st, "up_to_date")) {
             snprintf(a, sizeof a, T(S_UP_TO_DATE), jstr(uc, "version") ? jstr(uc, "version") : version);
-            text(left, a, F44, C_MUTED, 1500);
+            text(left, a, F44, C_MUTED, card_mode_w);
         } else if (st && !strcmp(st, "error")) {
             snprintf(a, sizeof a, T(S_CHECK_ERR), jstr(uc, "detail") ? jstr(uc, "detail") : "");
-            text(left, a, F44, C_AMBER, 1500);
-            button(stack(left, LV_FLEX_FLOW_ROW, 32), 700, 130, T(S_CHANGE_NETWORK), 0, on_action, "change_network");
+            text(left, a, F44, C_AMBER, card_mode_w);
+            button(stack(left, LV_FLEX_FLOW_ROW, 32), portrait ? pw : 700, 130, T(S_CHANGE_NETWORK), 0, on_action, "change_network");
         }
     }
 
-    lv_obj_t *card = box(root, 0, 0, 1192, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
-    lv_obj_set_style_pad_all(card, 40, 0);
+    int card_w = portrait ? pw : 1192;
+    int card_pad = portrait ? 36 : 40;
+    int inner_w = card_w - 2 * card_pad;
+    lv_obj_t *card = box(container, 0, 0, card_w, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
+    lv_obj_set_style_pad_all(card, card_pad, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 0, 0);
-    lv_obj_align(card, LV_ALIGN_RIGHT_MID, -M, 0);
-    lv_obj_t *t = text(card, T(S_THIS_TABLET), F44, C_MUTED, 0);
-    lv_obj_set_style_pad_bottom(t, 24, 0);
-    snprintf(a, sizeof a, "%s · %s", T(S_PRODUCT), jstr(dev, "model") ? jstr(dev, "model") : "");
-    device_row(card, T(S_MODEL), a, C_FG);
-    hline(card, 1112);
+    if (!portrait)
+        lv_obj_align(card, LV_ALIGN_RIGHT_MID, -M, 0);
+    lv_obj_t *t = text(card, text_this_device(), F44, C_MUTED, 0);
+    lv_obj_set_style_pad_bottom(t, portrait ? 16 : 24, 0);
+    snprintf(a, sizeof a, "%s · %s", brand_product(), jstr(dev, "model") ? jstr(dev, "model") : "");
+    device_row(card, T(S_MODEL), a, C_FG, inner_w);
+    hline(card, inner_w);
     snprintf(a, sizeof a, "%d GB · %d GB", (int)jnum(dev, "ram_gb", 0), (int)jnum(dev, "disk_gb", 0));
-    device_row(card, T(S_MEMORY), a, C_FG);
-    hline(card, 1112);
-    device_row(card, T(S_SYSTEMS), systems_text(cJSON_GetObjectItemCaseSensitive(dev, "systems"), b, sizeof b), C_FG);
-    hline(card, 1112);
+    device_row(card, T(S_MEMORY), a, C_FG, inner_w);
+    hline(card, inner_w);
+    device_row(card, T(S_SYSTEMS), systems_text(cJSON_GetObjectItemCaseSensitive(dev, "systems"), b, sizeof b), C_FG, inner_w);
+    hline(card, inner_w);
     battery_text(dev, a, sizeof a);
-    device_row(card, T(S_BATTERY), a, C_FG);
+    device_row(card, T(S_BATTERY), a, battery_unknown_unplugged(dev) ? C_AMBER : C_FG, inner_w);
 
     const cJSON *choices = cJSON_GetObjectItemCaseSensitive(boot, "systems");
     const char *current = jstr(boot, "default");
     int count = cJSON_GetArraySize(choices);
     if (current && count > 1) {
-        hline(card, 1112);
+        hline(card, inner_w);
         lv_obj_t *group = stack(card, LV_FLEX_FLOW_COLUMN, 24);
-        lv_obj_set_style_pad_top(group, 32, 0);
-        lv_obj_t *heading = box(group, 0, 0, 1112, 68, -1, -1, 0, 0);
+        lv_obj_set_style_pad_top(group, portrait ? 24 : 32, 0);
+        lv_obj_t *heading = box(group, 0, 0, inner_w, 68, -1, -1, 0, 0);
         lv_obj_align(text(heading, T(S_DEFAULT_SYSTEM), F44, C_FG, 0), LV_ALIGN_LEFT_MID, 0, 0);
         lv_obj_align(text(heading, T(saved ? S_SAVED : S_AUTO_SAVE), F44, saved ? 0x82DAA4 : 0xACB5C2, 0),
                      LV_ALIGN_RIGHT_MID, 0, 0);
-        lv_obj_t *row = stack(group, LV_FLEX_FLOW_ROW, 24);
-        int width = (1112 - (count - 1) * 24) / count;
+        int gap = portrait ? 20 : 24;
+        lv_obj_t *row = stack(group, LV_FLEX_FLOW_ROW, gap);
+        int width = (inner_w - (count - 1) * gap) / count;
         const cJSON *it;
         cJSON_ArrayForEach(it, choices) {
             if (!cJSON_IsString(it))
                 continue;
             int selected = !strcmp(current, it->valuestring);
-            lv_obj_t *choice = button(row, width, 130, name_of(SYSTEM_NAMES, it->valuestring),
+            lv_obj_t *choice = button(row, width, portrait ? 128 : 130, name_of(SYSTEM_NAMES, it->valuestring),
                                       0, selected ? NULL : on_default_system, it->valuestring);
             if (selected) {
                 lv_obj_set_style_bg_color(choice, lv_color_hex(0x1B283D), 0);
@@ -670,7 +811,8 @@ static void on_layout(lv_event_t *e)
 
 static void chip(lv_obj_t *row, const char *label, int sel, int pad, lv_event_cb_t cb, void *data)
 {
-    lv_obj_t *c = box(row, 0, 0, LV_SIZE_CONTENT, 128, sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 4 : 2, 64);
+    int ch = portrait ? 112 : 128;
+    lv_obj_t *c = box(row, 0, 0, LV_SIZE_CONTENT, ch, sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 4 : 2, ch / 2);
     lv_obj_set_style_pad_hor(c, pad, 0);
     lv_obj_set_clickable(c, true);
     lv_obj_add_event_cb(c, cb, LV_EVENT_CLICKED, data);
@@ -704,7 +846,7 @@ static void on_layout_go(lv_event_t *e)
 
 /* ---- sizes ---- */
 
-#define BAR_Y 520
+#define BAR_Y (portrait ? 440 : 520)
 #define BAR_W (W - 2 * M)
 #define SNAP_GB 8
 
@@ -840,41 +982,53 @@ static lv_obj_t *keys(const char *const *map, const lv_buttonmatrix_ctrl_t *ctrl
 static void build_sizes(void)
 {
     static const char *const DIGITS[] = { "1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n", "←", "0", "" };
-    lv_obj_set_pos(text(root, T(S_RESIZE_TITLE), F96, C_FG, 0), M, 200);
-    lv_obj_set_pos(text(root, T(S_RESIZE_NOTE), F44, C_MUTED, 0), M, 345);
+    int bar_h = portrait ? 180 : 200;
+    int div_pad = portrait ? 28 : 30;
+    int card_y = portrait ? 700 : 820;
+    int card_h = portrait ? 290 : 330;
+    int card_gap = portrait ? 28 : 48;
+    int card_pad = portrait ? 32 : 56;
+    int btn_y = portrait ? H - 300 : 1990;
 
-    lv_obj_t *bar = box(root, M, BAR_Y, BAR_W, 200, C_WELL, -1, 0, 32);
+    lv_obj_set_pos(text(root, T(S_RESIZE_TITLE), F96, C_FG, portrait ? BAR_W : 0), M, portrait ? 190 : 200);
+    lv_obj_set_pos(text(root, T(S_RESIZE_NOTE), F44, C_MUTED, portrait ? BAR_W : 0), M, portrait ? 295 : 345);
+
+    lv_obj_t *bar = box(root, M, BAR_Y, BAR_W, bar_h, C_WELL, -1, 0, 32);
     lv_obj_set_style_clip_corner(bar, true, 0);
     lv_obj_set_clickable(bar, true);
     lv_obj_set_ext_click_area(bar, 60);
     lv_obj_add_event_cb(bar, on_bar, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(bar, on_bar, LV_EVENT_PRESSING, NULL);
-    int cw = (BAR_W - (shares - 1) * 48) / shares;
+    int cw = (BAR_W - (shares - 1) * card_gap) / shares;
     for (int i = 0; i < shares; i++) {
         int sel = i == entered;
-        part_bar[i] = box(bar, 0, 0, 0, 200, (int32_t)part_color(share[i].id), -1, 0, 0);
+        part_bar[i] = box(bar, 0, 0, 0, bar_h, (int32_t)part_color(share[i].id), -1, 0, 0);
         lv_obj_set_clickable(part_bar[i], false);
         if (i < shares - 1) {
-            divider[i] = box(root, 0, BAR_Y - 30, 40, 260, C_FG, C_BG, 8, 20);
+            divider[i] = box(root, 0, BAR_Y - div_pad, 40, bar_h + 2 * div_pad, C_FG, C_BG, 8, 20);
             lv_obj_set_clickable(divider[i], false);
         }
-        lv_obj_t *card = box(root, M + i * (cw + 48), 820, cw, 330, sel ? C_SEL : i < shares - 1 ? C_IDLE : -1,
+        lv_obj_t *card = box(root, M + i * (cw + card_gap), card_y, cw, card_h, sel ? C_SEL : i < shares - 1 ? C_IDLE : -1,
                              sel ? C_BDR_SEL : C_BDR, sel ? 5 : 2, 32);
         if (i < shares - 1) {
             lv_obj_set_clickable(card, true);
             lv_obj_add_event_cb(card, on_size_card, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         }
-        box(card, 56, 58, 36, 36, (int32_t)part_color(share[i].id), -1, 0, 18);
-        lv_obj_set_pos(text(card, name_of(SYSTEM_NAMES, share[i].id), F44, C_FG, 0), 116, 44);
-        part_number[i] = text(card, "", F96, C_FG, 0);
-        lv_obj_set_pos(part_number[i], 56, 110);
-        part_range[i] = text(card, "", F44, C_MUTED, 0);
-        lv_obj_set_pos(part_range[i], 56, 238);
+        box(card, card_pad, portrait ? 44 : 58, portrait ? 32 : 36, portrait ? 32 : 36, (int32_t)part_color(share[i].id), -1, 0, portrait ? 16 : 18);
+        lv_obj_set_pos(text(card, name_of(SYSTEM_NAMES, share[i].id), F44, C_FG, 0), card_pad + (portrait ? 48 : 60),
+                       portrait ? 34 : 44);
+        part_number[i] = text(card, "", portrait && shares == 3 ? F64 : F96, C_FG, 0);
+        lv_obj_set_pos(part_number[i], card_pad, portrait ? 96 : 110);
+        part_range[i] = text(card, "", portrait && shares == 3 ? F36 : F44, C_MUTED, 0);
+        lv_obj_set_pos(part_range[i], card_pad, portrait ? 204 : 238);
     }
-    keys(DIGITS, NULL, W / 2 - 650, 1210, 1300, 720, on_digit);
-    lv_obj_set_pos(button(root, 360, 150, T(S_BACK), 0, on_resized, NULL), M, 1990);
+    if (portrait)
+        keys(DIGITS, NULL, M, 1070, BAR_W, 920, on_digit);
+    else
+        keys(DIGITS, NULL, W / 2 - 650, 1210, 1300, 720, on_digit);
+    lv_obj_set_pos(button(root, 360, 150, T(S_BACK), 0, on_resized, NULL), M, btn_y);
     size_go = button(root, 560, 150, T(S_CONTINUE), 1, on_layout_go, NULL);
-    lv_obj_set_pos(size_go, W - M - 560, 1990);
+    lv_obj_set_pos(size_go, W - M - 560, btn_y);
     show_sizes();
 }
 
@@ -885,23 +1039,29 @@ static void build_layouts(const cJSON *m)
         build_sizes();
         return;
     }
-    lv_obj_t *l = text(root, T(S_LAYOUT_TITLE), F96, C_FG, 0);
-    lv_obj_set_pos(l, M, 200);
+    int pw = W - 2 * M;
+    lv_obj_t *l = text(root, T(S_LAYOUT_TITLE), F96, C_FG, portrait ? pw : 0);
+    lv_obj_set_pos(l, M, portrait ? 190 : 200);
 
     int i = 0;
+    int pch = 300;
     const cJSON *opt;
     cJSON_ArrayForEach(opt, cJSON_GetObjectItemCaseSensitive(m, "options")) {
         const char *id = jstr(opt, "id");
         if (!id || i >= 4)
             continue;
         int sel = !strcmp(id, sel_layout);
-        int cw = 1460, ch = 520;
-        lv_obj_t *card = box(root, M + (i % 2) * (cw + 72), 400 + (i / 2) * (ch + 56), cw, ch,
+        int cw = portrait ? pw : 1460;
+        int ch = portrait ? pch : 520;
+        int cx = portrait ? M : M + (i % 2) * (cw + 72);
+        int cy = portrait ? 320 + i * (ch + 32) : 400 + (i / 2) * (ch + 56);
+        int pad = portrait ? 48 : 64;
+        lv_obj_t *card = box(root, cx, cy, cw, ch,
                              sel ? C_SEL : C_IDLE, sel ? C_BDR_SEL : C_BDR, sel ? 5 : 2, 32);
         lv_obj_set_clickable(card, true);
         lv_obj_add_event_cb(card, on_layout, LV_EVENT_CLICKED, (void *)id);
-        l = text(card, layout_text(id, b, sizeof b), F64, C_FG, 0);
-        lv_obj_set_pos(l, 64, 56);
+        l = text(card, layout_text(id, b, sizeof b), F64, C_FG, portrait ? cw - 2 * pad : 0);
+        lv_obj_set_pos(l, pad, portrait ? 36 : 56);
 
         const cJSON *parts = cJSON_GetObjectItemCaseSensitive(opt, "parts"), *p;
         double total = 0;
@@ -917,42 +1077,57 @@ static void build_layouts(const cJSON *m)
             snprintf(a + len, sizeof a - len, "%s%s %d GB", len ? "  ·  " : "",
                      name_of(SYSTEM_NAMES, cJSON_IsString(pid) ? pid->valuestring : "?"), (int)gb);
         }
-        l = text(card, a, F44, C_MUTED, 0);
-        lv_obj_set_pos(l, 64, 170);
+        l = text(card, a, F44, C_MUTED, portrait ? cw - 2 * pad : 0);
+        lv_obj_set_pos(l, pad, portrait ? 116 : 170);
 
-        int bw = cw - 128, x = 0, n = cJSON_GetArraySize(parts);
+        int bw = cw - 2 * pad, bh = portrait ? 56 : 64, x = 0, n = cJSON_GetArraySize(parts);
         k = 0;
-        lv_obj_t *bar = box(card, 64, ch - 64 - 64, bw, 64, C_WELL, -1, 0, 32);
+        lv_obj_t *bar = box(card, pad, ch - (portrait ? 44 : 64) - bh, bw, bh, C_WELL, -1, 0, bh / 2);
         lv_obj_set_style_clip_corner(bar, true, 0);
         cJSON_ArrayForEach(p, parts) {
             const cJSON *pid = cJSON_GetArrayItem(p, 0), *v = cJSON_GetArrayItem(p, 1);
             double gb = sel && k < shares ? share[k].gb : cJSON_IsNumber(v) ? v->valuedouble : 0;
             int w = (++k == n || total <= 0) ? bw - x : (int)(bw * gb / total);
             if (w > 8)
-                box(bar, x, 0, w - (k == n ? 0 : 6), 64, part_color(cJSON_IsString(pid) ? pid->valuestring : NULL), -1, 0, 0);
+                box(bar, x, 0, w - (k == n ? 0 : 6), bh, part_color(cJSON_IsString(pid) ? pid->valuestring : NULL), -1, 0, 0);
             x += w;
         }
         i++;
     }
 
+    int ry = portrait ? 320 + i * (pch + 32) + 48 : 1580;
     l = text(root, T(S_REGION), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, M, 1580);
-    lv_obj_t *row = stack(root, LV_FLEX_FLOW_ROW, 28);
-    lv_obj_set_pos(row, M, 1660);
+    lv_obj_set_pos(l, M, ry);
+    lv_obj_t *row = stack(root, portrait ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_ROW, portrait ? 20 : 28);
+    if (portrait)
+        lv_obj_set_width(row, pw);
+    lv_obj_set_pos(row, M, ry + (portrait ? 68 : 80));
     const cJSON *r;
     cJSON_ArrayForEach(r, cJSON_GetObjectItemCaseSensitive(m, "regions")) {
         if (!cJSON_IsString(r))
             continue;
         int sel = !strcmp(r->valuestring, sel_region);
-        chip(row, name_of(REGION_NAMES, r->valuestring), sel, 52, on_region, r->valuestring);
+        chip(row, name_of(REGION_NAMES, r->valuestring), sel, portrait ? 40 : 52, on_region, r->valuestring);
     }
 
-    lv_obj_t *bk = button(root, 360, 150, T(S_BACK), 0, on_action, "back");
-    lv_obj_set_pos(bk, M, 1990);
-    if (resizable)
-        lv_obj_set_pos(button(root, 480, 150, T(S_RESIZE), 0, on_resize, NULL), W - M - 560 - 40 - 480, 1990);
-    lv_obj_t *go = button(root, 560, 150, T(S_CONTINUE), 1, on_layout_go, NULL);
-    lv_obj_set_pos(go, W - M - 560, 1990);
+    if (portrait) {
+        int by = H - 300;
+        if (resizable) {
+            lv_obj_set_pos(button(root, 300, 150, T(S_BACK), 0, on_action, "back"), M, by);
+            lv_obj_set_pos(button(root, 430, 150, T(S_RESIZE), 0, on_resize, NULL), M + 328, by);
+            lv_obj_set_pos(button(root, 510, 150, T(S_CONTINUE), 1, on_layout_go, NULL), W - M - 510, by);
+        } else {
+            lv_obj_set_pos(button(root, 380, 150, T(S_BACK), 0, on_action, "back"), M, by);
+            lv_obj_set_pos(button(root, 560, 150, T(S_CONTINUE), 1, on_layout_go, NULL), W - M - 560, by);
+        }
+    } else {
+        lv_obj_t *bk = button(root, 360, 150, T(S_BACK), 0, on_action, "back");
+        lv_obj_set_pos(bk, M, 1990);
+        if (resizable)
+            lv_obj_set_pos(button(root, 480, 150, T(S_RESIZE), 0, on_resize, NULL), W - M - 560 - 40 - 480, 1990);
+        lv_obj_t *go = button(root, 560, 150, T(S_CONTINUE), 1, on_layout_go, NULL);
+        lv_obj_set_pos(go, W - M - 560, 1990);
+    }
 }
 
 /* ---- wifi ---- */
@@ -1040,7 +1215,7 @@ static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
 {
     lv_obj_t *t = lv_textarea_create(root);
     lv_obj_set_pos(t, x, y);
-    lv_obj_set_size(t, w, 140);
+    lv_obj_set_size(t, w, portrait ? 128 : 140);
     lv_textarea_set_one_line(t, true);
     lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_set_style_text_font(t, font[F52], 0);
@@ -1051,8 +1226,8 @@ static lv_obj_t *field(int x, int y, int w, char *buf, int focused)
     lv_obj_set_style_border_color(t, lv_color_hex(C_BDR), 0);
     lv_obj_set_style_border_width(t, 2, 0);
     lv_obj_set_style_radius(t, 24, 0);
-    lv_obj_set_style_pad_hor(t, 36, 0);
-    lv_obj_set_style_pad_ver(t, 36, 0);
+    lv_obj_set_style_pad_hor(t, portrait ? 28 : 36, 0);
+    lv_obj_set_style_pad_ver(t, portrait ? 28 : 36, 0);
     lv_obj_set_style_border_color(t, lv_color_hex(C_FG), LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(t, 4, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_side(t, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);
@@ -1113,26 +1288,31 @@ static void build_wifi(const cJSON *m)
     if (connecting)
         snprintf(sel_ssid, sizeof sel_ssid, "%s", connecting);
 
+    int pw = W - 2 * M;
     lv_obj_t *l = text(root, T(S_WIFI_TITLE), F96, C_FG, 0);
-    lv_obj_set_pos(l, M, 190);
+    lv_obj_set_pos(l, M, portrait ? 180 : 190);
     double mib = jnum(m, "download_mib", 0);
     snprintf(size, sizeof size, mib < 1024 ? "%.0f MiB" : "%.1f GiB", mib < 1024 ? mib : mib / 1024);
     snprintf(a, sizeof a, T(S_WIFI_NEED), size);
-    l = text(root, a, F44, C_MUTED, 0);
-    lv_obj_set_pos(l, M, 330);
-    lv_obj_t *scan = button(root, 300, 120, T(S_SCAN), 0, on_action, "wifi_scan");
-    lv_obj_set_pos(scan, M + 1500 - 300, 200);
+    l = text(root, a, F44, C_MUTED, portrait ? pw : 0);
+    lv_obj_set_pos(l, M, portrait ? 305 : 330);
+    int scan_w = portrait ? 230 : 300;
+    int scan_h = portrait ? 112 : 120;
+    lv_obj_t *scan = button(root, scan_w, scan_h, T(S_SCAN), 0, on_action, "wifi_scan");
+    lv_obj_set_pos(scan, portrait ? W - M - scan_w : M + 1500 - 300, portrait ? 180 : 200);
     /* The backend answers one action at a time: a tap during the attempt would act on the screen after it. */
     if (connecting)
         disable(scan);
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "can_back"))) {
-        lv_obj_t *bk = button(root, 300, 120, T(S_BACK), 0, on_action, "back");
-        lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, -28, 0);
+        lv_obj_t *bk = button(root, scan_w, scan_h, T(S_BACK), 0, on_action, "back");
+        lv_obj_align_to(bk, scan, LV_ALIGN_OUT_LEFT_MID, portrait ? -18 : -28, 0);
         if (connecting)
             disable(bk);
     }
 
-    lv_obj_t *list = box(root, M, 450, 1500, 760, C_IDLE, C_BDR, 2, 28);
+    int list_w = portrait ? pw : 1500;
+    int list_h = portrait ? 660 : 760;
+    lv_obj_t *list = box(root, M, portrait ? 415 : 450, list_w, list_h, C_IDLE, C_BDR, 2, 28);
     lv_obj_set_scrollable(list, true);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
     lv_obj_set_style_pad_all(list, 16, 0);
@@ -1141,12 +1321,14 @@ static void build_wifi(const cJSON *m)
     const cJSON *nets = cJSON_GetObjectItemCaseSensitive(m, "networks"), *n;
     if (cJSON_GetArraySize(nets) == 0)
         lv_obj_center(text(list, T(S_NO_NETWORKS), F44, C_MUTED, 0));
+    int row_w = list_w - 36;
+    int row_h = portrait ? 116 : 128;
     cJSON_ArrayForEach(n, nets) {
         const char *ssid = jstr(n, "ssid");
         if (!ssid)
             continue;
         int sel = !strcmp(ssid, sel_ssid);
-        lv_obj_t *row = box(list, 0, 0, 1464, 128, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
+        lv_obj_t *row = box(list, 0, 0, row_w, row_h, sel ? C_SEL : -1, sel ? C_BDR_SEL : -1, 3, 20);
         lv_obj_set_clickable(row, !connecting);
         lv_obj_set_style_bg_color(row, lv_color_hex(C_SEL), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, LV_STATE_PRESSED);
@@ -1154,33 +1336,55 @@ static void build_wifi(const cJSON *m)
         signal_bars(row, (int)jnum(n, "signal", 0));
         l = text(row, ssid, F52, C_FG, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-        lv_obj_set_width(l, 1080);
+        lv_obj_set_width(l, portrait ? row_w - 320 : 1080);
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 160, 0);
         if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(n, "secure")))
             lv_obj_align(text(row, T(S_OPEN), F44, C_MUTED, 0), LV_ALIGN_RIGHT_MID, -40, 0);
     }
 
-    int rx = 1820, rw = W - M - rx;
-    l = text(root, T(S_NETWORK), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 200);
-    l = text(root, sel_ssid[0] ? sel_ssid : T(S_PICK_NETWORK), F64, sel_ssid[0] ? C_FG : C_MUTED, 0);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
-    lv_obj_set_width(l, rw);
-    lv_obj_set_pos(l, rx, 260);
-    l = text(root, T(S_PASSWORD), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 400);
-    ta = field(rx, 470, rw - 300, psk, !typing_proxy);
-    lv_textarea_set_password_bullet(ta, "•");
-    lv_textarea_set_password_mode(ta, !psk_shown);
-    lv_obj_t *show = button(root, 276, 140, T(psk_shown ? S_HIDE : S_SHOW), 0, on_show, NULL);
-    lv_obj_set_pos(show, W - M - 276, 470);
-    l = text(root, T(S_PROXY), F44, C_MUTED, 0);
-    lv_obj_set_pos(l, rx, 650);
-    proxy_ta = field(rx, 720, rw, proxy, typing_proxy);
-    lv_textarea_set_placeholder_text(proxy_ta, T(S_PROXY_HINT));
+    int rx = portrait ? M : 1820;
+    int rw = portrait ? pw : W - M - rx;
+    const char *pick_hint = portrait ? (lang ? "Choose a network above" : "在上方选择网络") : T(S_PICK_NETWORK);
+    if (portrait) {
+        l = text(root, T(S_NETWORK), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 1108);
+        l = text(root, sel_ssid[0] ? sel_ssid : pick_hint, F52, sel_ssid[0] ? C_FG : C_MUTED, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(l, rw - 170);
+        lv_obj_set_pos(l, rx + 170, 1104);
+        l = text(root, T(S_PASSWORD), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 1185);
+        ta = field(rx, 1245, rw - 260, psk, !typing_proxy);
+        lv_textarea_set_password_bullet(ta, "•");
+        lv_textarea_set_password_mode(ta, !psk_shown);
+        lv_obj_t *show = button(root, 240, 128, T(psk_shown ? S_HIDE : S_SHOW), 0, on_show, NULL);
+        lv_obj_set_pos(show, W - M - 240, 1245);
+        l = text(root, T(S_PROXY), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 1405);
+        proxy_ta = field(rx, 1465, rw, proxy, typing_proxy);
+        lv_textarea_set_placeholder_text(proxy_ta, T(S_PROXY_HINT));
+    } else {
+        l = text(root, T(S_NETWORK), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 200);
+        l = text(root, sel_ssid[0] ? sel_ssid : pick_hint, F64, sel_ssid[0] ? C_FG : C_MUTED, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_MODE_DOTS);
+        lv_obj_set_width(l, rw);
+        lv_obj_set_pos(l, rx, 260);
+        l = text(root, T(S_PASSWORD), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 400);
+        ta = field(rx, 470, rw - 300, psk, !typing_proxy);
+        lv_textarea_set_password_bullet(ta, "•");
+        lv_textarea_set_password_mode(ta, !psk_shown);
+        lv_obj_t *show = button(root, 276, 140, T(psk_shown ? S_HIDE : S_SHOW), 0, on_show, NULL);
+        lv_obj_set_pos(show, W - M - 276, 470);
+        l = text(root, T(S_PROXY), F44, C_MUTED, 0);
+        lv_obj_set_pos(l, rx, 650);
+        proxy_ta = field(rx, 720, rw, proxy, typing_proxy);
+        lv_textarea_set_placeholder_text(proxy_ta, T(S_PROXY_HINT));
+    }
 
-    lv_obj_t *go = button(root, rw, 150, T(S_CONNECT), 1, on_connect, NULL);
-    lv_obj_set_pos(go, rx, 910);
+    lv_obj_t *go = button(root, rw, portrait ? 136 : 150, T(S_CONNECT), 1, on_connect, NULL);
+    lv_obj_set_pos(go, rx, portrait ? 1630 : 910);
     if (!sel_ssid[0] || connecting)
         disable(go);
     if (connecting)
@@ -1192,7 +1396,7 @@ static void build_wifi(const cJSON *m)
     else
         a[0] = 0;
     l = text(root, a, F44, connecting ? C_FG : C_AMBER, rw);
-    lv_obj_set_pos(l, rx, 1100);
+    lv_obj_set_pos(l, rx, portrait ? 1790 : 1100);
 
     keyboard();
 }
@@ -1203,16 +1407,16 @@ static lv_obj_t *keys(const char *const *map, const lv_buttonmatrix_ctrl_t *ctrl
     lv_obj_set_pos(k, x, y);
     lv_obj_set_size(k, w, h);
     lv_obj_set_style_pad_all(k, 0, 0);
-    lv_obj_set_style_pad_row(k, 20, 0);
-    lv_obj_set_style_pad_column(k, 20, 0);
+    lv_obj_set_style_pad_row(k, portrait ? 14 : 20, 0);
+    lv_obj_set_style_pad_column(k, portrait ? 10 : 20, 0);
     lv_obj_set_style_bg_opa(k, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(k, 0, 0);
     lv_obj_set_style_bg_color(k, lv_color_hex(C_IDLE), LV_PART_ITEMS);
     lv_obj_set_style_bg_opa(k, LV_OPA_COVER, LV_PART_ITEMS);
     lv_obj_set_style_border_color(k, lv_color_hex(C_BDR), LV_PART_ITEMS);
     lv_obj_set_style_border_width(k, 2, LV_PART_ITEMS);
-    lv_obj_set_style_radius(k, 20, LV_PART_ITEMS);
-    lv_obj_set_style_text_font(k, font[F64], LV_PART_ITEMS);
+    lv_obj_set_style_radius(k, portrait ? 16 : 20, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(k, font[portrait ? F52 : F64], LV_PART_ITEMS);
     lv_obj_set_style_text_color(k, lv_color_hex(C_FG), LV_PART_ITEMS);
     lv_obj_set_style_bg_color(k, lv_color_hex(C_SEL), LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_set_style_bg_color(k, lv_color_hex(C_FG), LV_PART_ITEMS | LV_STATE_CHECKED);
@@ -1226,7 +1430,10 @@ static lv_obj_t *keys(const char *const *map, const lv_buttonmatrix_ctrl_t *ctrl
 
 static void keyboard(void)
 {
-    kb = keys(KB_MAP[kb_mode], KB_CTRL[kb_mode], M, 1250, W - 2 * M, 960, on_key);
+    if (portrait)
+        kb = keys(KB_MAP[kb_mode], KB_CTRL[kb_mode], M, H - 1080, W - 2 * M, 880, on_key);
+    else
+        kb = keys(KB_MAP[kb_mode], KB_CTRL[kb_mode], M, 1250, W - 2 * M, 960, on_key);
 }
 
 static void on_account(lv_event_t *e)
@@ -1244,6 +1451,30 @@ static void on_account(lv_event_t *e)
 static void build_account(const cJSON *m)
 {
     const char *error = jstr(m, "error");
+    if (portrait) {
+        int pw = W - 2 * M;
+        lv_obj_set_pos(text(root, T(S_ACCOUNT), F96, C_FG, pw), M, 190);
+        username = field(M, 320, pw, NULL, 1);
+        password = field(M, 480, pw, NULL, 0);
+        repeat_password = field(M, 640, pw, NULL, 0);
+        lv_textarea_set_placeholder_text(username, T(S_USER));
+        lv_textarea_set_placeholder_text(password, T(S_PASSWORD));
+        lv_textarea_set_placeholder_text(repeat_password, T(S_REPEAT));
+        lv_textarea_set_password_mode(password, true);
+        lv_textarea_set_password_mode(repeat_password, true);
+        if (error)
+            lv_obj_set_pos(text(root, T(!strcmp(error, "user") ? S_BAD_USER :
+                                        !strcmp(error, "reserved") ? S_RESERVED : S_BAD_PASSWORD),
+                                F44, C_AMBER, pw), M, 790);
+        lv_obj_set_pos(button(root, pw, 140, T(S_CONTINUE), 1, on_account, NULL), M, 920);
+        lv_obj_set_pos(text(root, "erhai / yzddmr6", F52, C_FG, 0), M, 1130);
+        lv_obj_set_pos(text(root, T(S_PUBLIC), F44, C_AMBER, pw), M, 1210);
+        lv_obj_set_pos(button(root, 360, 136, T(S_BACK), 0, on_action, "back"), M, 1350);
+        lv_obj_set_pos(button(root, pw - 384, 136, T(S_DEFAULT), 0, on_action, "default_account"), M + 384, 1350);
+        keyboard();
+        return;
+    }
+
     int right = 1820, width = W - M - right;
 
     lv_obj_set_pos(text(root, T(S_ACCOUNT), F96, C_FG, 0), M, 200);
@@ -1313,13 +1544,13 @@ static int reserves_linux(const cJSON *m)
     return 0;
 }
 
-static void list_items(lv_obj_t *p, const cJSON *arr, uint32_t color)
+static void list_items(lv_obj_t *p, const cJSON *arr, uint32_t color, int max_w)
 {
     const cJSON *it;
     cJSON_ArrayForEach(it, arr) if (cJSON_IsString(it)) {
         char a[160];
         snprintf(a, sizeof a, "•  %s", name_of(DATA_NAMES, it->valuestring));
-        text(p, a, F52, color, 0);
+        text(p, a, F52, color, max_w);
     }
 }
 
@@ -1344,19 +1575,21 @@ static void on_relays_ok(lv_event_t *e)
 
 static void source_chip(lv_obj_t *row, const char *id, const char *label)
 {
-    chip(row, label, !strcmp(id, sel_source), 40, on_source, (void *)id);
+    chip(row, label, !strcmp(id, sel_source), portrait ? 32 : 40, on_source, (void *)id);
 }
 
 /* Where GitHub's files come from. Returns whether the choice can start: a mirror needs the user's leave. */
-static int build_source(lv_obj_t *card, const cJSON *relays)
+static int build_source(lv_obj_t *card, const cJSON *relays, int inner_w)
 {
     const cJSON *r;
 
     if (!cJSON_GetArraySize(relays))
         return 1;
     box(card, 0, 0, 1, 12, -1, -1, 0, 0);
-    text(card, T(S_SOURCE), F44, C_MUTED, 0);
-    lv_obj_t *row = stack(card, LV_FLEX_FLOW_ROW, 24);
+    text(card, T(S_SOURCE), F44, C_MUTED, portrait ? inner_w : 0);
+    lv_obj_t *row = stack(card, portrait ? LV_FLEX_FLOW_ROW_WRAP : LV_FLEX_FLOW_ROW, portrait ? 18 : 24);
+    if (portrait)
+        lv_obj_set_width(row, inner_w);
     source_chip(row, "auto", T(S_SOURCE_AUTO));
     source_chip(row, "github", "GitHub");
     cJSON_ArrayForEach(r, relays) {
@@ -1365,42 +1598,51 @@ static int build_source(lv_obj_t *card, const cJSON *relays)
     }
     if (!strcmp(sel_source, "github"))
         return 1;
-    row = stack(card, LV_FLEX_FLOW_ROW, 28);
+    row = stack(card, LV_FLEX_FLOW_ROW, portrait ? 22 : 28);
     lv_obj_set_clickable(row, true);
     lv_obj_add_event_cb(row, on_relays_ok, LV_EVENT_CLICKED, NULL);
     lv_obj_t *mark = box(row, 0, 0, 72, 72, relays_ok ? C_FG : -1, relays_ok ? -1 : C_BDR_SEL, 4, 16);
     if (relays_ok)
         check(mark, 72);
     text(row, T(S_RELAYS_OK), F44, C_FG, 0);
-    text(card, T(S_RELAYS_RISK), F44, C_MUTED, 1708);
+    text(card, T(S_RELAYS_RISK), F44, C_MUTED, inner_w);
     return relays_ok || !strcmp(sel_source, "auto");
 }
 
 static void build_confirm(const cJSON *m)
 {
     char a[256];
-    lv_obj_t *card = box(root, 0, 0, 1900, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
-    lv_obj_set_style_pad_all(card, 96, 0);
+    int card_w = portrait ? W - 2 * M : 1900;
+    int card_pad = portrait ? 56 : 96;
+    int inner_w = card_w - 2 * card_pad;
+    lv_obj_t *card = box(root, 0, 0, card_w, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
+    lv_obj_set_style_pad_all(card, card_pad, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(card, 24, 0);
+    lv_obj_set_style_pad_row(card, portrait ? 20 : 24, 0);
+    if (portrait) {
+        lv_obj_set_style_max_height(card, H - 280, 0);
+        lv_obj_set_scrollable(card, true);
+        lv_obj_set_scroll_dir(card, LV_DIR_VER);
+    }
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
     if (mode_is(m, "update-installer")) {
         snprintf(a, sizeof a, T(S_CONFIRM_INSTALLER), jstr(m, "target_version") ? jstr(m, "target_version") : "");
-        text(card, a, F96, C_FG, 0);
+        text(card, a, F96, C_FG, portrait ? inner_w : 0);
     } else {
-        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : mode_is(m, "resize") ? S_CONFIRM_SIZES : S_CONFIRM_TITLE), F96, C_FG, 0);
+        text(card, T(mode_is(m, "restore-android") ? S_CONFIRM_RESTORE : mode_is(m, "resize") ? S_CONFIRM_SIZES : S_CONFIRM_TITLE),
+             F96, C_FG, portrait ? inner_w : 0);
     }
     box(card, 0, 0, 1, 20, -1, -1, 0, 0);
     const cJSON *erase = cJSON_GetObjectItemCaseSensitive(m, "erase");
     if (cJSON_GetArraySize(erase)) {
         text(card, T(S_ERASE), F44, C_AMBER, 0);
-        list_items(card, erase, C_AMBER);
+        list_items(card, erase, C_AMBER, portrait ? inner_w : 0);
         box(card, 0, 0, 1, 12, -1, -1, 0, 0);
     }
     const cJSON *keep = cJSON_GetObjectItemCaseSensitive(m, "keep");
     if (cJSON_GetArraySize(keep)) {
         text(card, T(S_KEEP), F44, C_MUTED, 0);
-        list_items(card, keep, C_FG);
+        list_items(card, keep, C_FG, portrait ? inner_w : 0);
         box(card, 0, 0, 1, 12, -1, -1, 0, 0);
     }
     char sizes[256] = "";
@@ -1413,29 +1655,32 @@ static void build_confirm(const cJSON *m)
     }
     if (*sizes) {
         snprintf(a, sizeof a, T(S_SIZES), sizes);
-        text(card, a, F44, C_MUTED, 0);
+        text(card, a, F44, C_MUTED, portrait ? inner_w : 0);
     }
     if (change_text(m, a, sizeof a)) {
-        text(card, a, F44, C_MUTED, 1708);
-        text(card, T(S_NO_WAY_BACK), F44, C_AMBER, 1708);
+        text(card, a, F44, C_MUTED, inner_w);
+        text(card, T(S_NO_WAY_BACK), F44, C_AMBER, inner_w);
     }
     if (mode_is(m, "update-installer"))
-        text(card, T(S_GOES_ON), F44, C_MUTED, 1708);
+        text(card, T(S_GOES_ON), F44, C_MUTED, inner_w);
     if (reserves_linux(m))
-        text(card, T(S_LINUX_LATER), F44, C_MUTED, 1708);
+        text(card, T(S_LINUX_LATER), F44, C_MUTED, inner_w);
     snprintf(a, sizeof a, T(S_MINUTES), (int)jnum(m, "minutes", 0));
     text(card, a, F44, C_MUTED, 0);
-    int ready = build_source(card, cJSON_GetObjectItemCaseSensitive(m, "relays"));
-    box(card, 0, 0, 1, 60, -1, -1, 0, 0);
+    int ready = build_source(card, cJSON_GetObjectItemCaseSensitive(m, "relays"), inner_w);
+    box(card, 0, 0, 1, portrait ? 36 : 60, -1, -1, 0, 0);
 
-    lv_obj_t *row = box(card, 0, 0, 1708, 150, -1, -1, 0, 0);
-    lv_obj_t *bk = button(row, 400, 150, T(S_BACK), 0, on_action, "back");
+    int row_h = 150;
+    int bk_w = portrait ? 320 : 400;
+    int hold_w = portrait ? inner_w - bk_w - 28 : 820;
+    lv_obj_t *row = box(card, 0, 0, inner_w, row_h, -1, -1, 0, 0);
+    lv_obj_t *bk = button(row, bk_w, row_h, T(S_BACK), 0, on_action, "back");
     lv_obj_align(bk, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *hold = box(row, 0, 0, 820, 150, C_FG, -1, 0, 24);
+    lv_obj_t *hold = box(row, 0, 0, hold_w, row_h, C_FG, -1, 0, 24);
     lv_obj_align(hold, LV_ALIGN_RIGHT_MID, 0, 0);
     lv_obj_set_style_clip_corner(hold, true, 0);
     lv_obj_set_clickable(hold, true);
-    hold_fill = box(hold, 0, 0, 0, 150, C_AMBER, -1, 0, 0);
+    hold_fill = box(hold, 0, 0, 0, row_h, C_AMBER, -1, 0, 0);
     lv_obj_set_clickable(hold_fill, false);
     hold_label = text(hold, T(hold_fired ? S_STARTING : S_HOLD), F52, C_BG, 0);
     lv_obj_center(hold_label);
@@ -1478,10 +1723,12 @@ static void fill_steps(const cJSON *m)
 {
     lv_obj_clean(pg_steps);
     lv_obj_add_flag(pg_network, LV_OBJ_FLAG_HIDDEN);
+    int row_w = portrait ? W - 2 * M - 72 : 1132;
+    int row_h = portrait ? 132 : 156;
     const cJSON *s;
     cJSON_ArrayForEach(s, cJSON_GetObjectItemCaseSensitive(m, "steps")) {
         const char *state = jstr(s, "state") ? jstr(s, "state") : "pending";
-        lv_obj_t *row = box(pg_steps, 0, 0, 1132, 156, -1, -1, 0, 0);
+        lv_obj_t *row = box(pg_steps, 0, 0, row_w, row_h, -1, -1, 0, 0);
         if (!strcmp(state, "active") && jstr(s, "id") && !strcmp(jstr(s, "id"), "download"))
             lv_obj_remove_flag(pg_network, LV_OBJ_FLAG_HIDDEN);
         step_icon(row, state);
@@ -1496,8 +1743,8 @@ static void fill_steps(const cJSON *m)
             else if (rate >= 0)
                 snprintf(r, sizeof r, "  ·  %.0f KB/s", rate / 1e3);
             snprintf(a, sizeof a, "%.1f / %.1f GiB%s", jnum(s, "done_bytes", 0) / gib, total / gib, r);
-            lv_obj_align(l, LV_ALIGN_LEFT_MID, 120, -30);
-            lv_obj_align(text(row, a, F44, C_MUTED, 0), LV_ALIGN_LEFT_MID, 120, 36);
+            lv_obj_align(l, LV_ALIGN_LEFT_MID, 120, portrait ? -26 : -30);
+            lv_obj_align(text(row, a, F44, C_MUTED, 0), LV_ALIGN_LEFT_MID, 120, portrait ? 32 : 36);
         } else {
             lv_obj_align(l, LV_ALIGN_LEFT_MID, 120, 0);
         }
@@ -1521,6 +1768,7 @@ static void update_progress(const cJSON *m)
     lv_label_set_text(pg_eta, a);
     battery_text(m, a, sizeof a);
     lv_label_set_text_fmt(pg_battery, "%s %s", T(S_BATTERY), a);
+    lv_obj_set_style_text_color(pg_battery, lv_color_hex(battery_unknown_unplugged(m) ? C_AMBER : C_FG), 0);
     fill_steps(m);
 }
 
@@ -1528,6 +1776,40 @@ static void build_progress(const cJSON *m)
 {
     int title = mode_is(m, "restore-android") ? S_RESTORING : mode_is(m, "resize") ? S_MOVING :
                 (mode_is(m, "update") || mode_is(m, "update-installer")) ? S_UPDATING : S_INSTALLING;
+    if (portrait) {
+        int pw = W - 2 * M;
+        lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 28);
+        lv_obj_set_width(col, pw);
+        lv_obj_set_pos(col, M, 200);
+        text(col, T(title), F52, C_MUTED, 0);
+        pg_pct = text(col, "", F300, C_FG, 0);
+        pg_eta = text(col, "", F52, C_MUTED, 0);
+        pg_bar = lv_bar_create(col);
+        lv_obj_set_size(pg_bar, pw, 24);
+        lv_bar_set_range(pg_bar, 0, 100);
+        lv_obj_set_style_radius(pg_bar, 12, 0);
+        lv_obj_set_style_radius(pg_bar, 12, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(pg_bar, lv_color_hex(C_WELL), 0);
+        lv_obj_set_style_bg_opa(pg_bar, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(pg_bar, lv_color_hex(C_FG), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_opa(pg_bar, LV_OPA_COVER, LV_PART_INDICATOR);
+        box(col, 0, 0, 1, 16, -1, -1, 0, 0);
+        pg_steps = box(col, 0, 0, pw, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 32);
+        lv_obj_set_style_pad_all(pg_steps, 36, 0);
+        lv_obj_set_flex_flow(pg_steps, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_style_pad_row(pg_steps, 8, 0);
+        box(col, 0, 0, 1, 16, -1, -1, 0, 0);
+        lv_obj_t *hint = box(col, 0, 0, pw, LV_SIZE_CONTENT, -1, C_AMBER, 2, 24);
+        lv_obj_set_style_pad_all(hint, 32, 0);
+        text(hint, T(S_CHARGER), F44, C_AMBER, pw - 68);
+        pg_battery = text(col, "", F44, C_FG, 0);
+
+        pg_network = button(root, pw, 140, T(S_CHANGE_SOURCE), 0, on_change_network, NULL);
+        lv_obj_align(pg_network, LV_ALIGN_BOTTOM_MID, 0, -180);
+        update_progress(m);
+        return;
+    }
+
     lv_obj_t *left = stack(root, LV_FLEX_FLOW_COLUMN, 24);
     lv_obj_align(left, LV_ALIGN_LEFT_MID, M, 0);
     text(left, T(title), F52, C_MUTED, 0);
@@ -1583,15 +1865,19 @@ static void build_done(const cJSON *m)
     char a[128];
     int restored = mode_is(m, "restore-android");
     int installer = mode_is(m, "update-installer");
+    int wrap_w = portrait ? W - 2 * M : 2400;
     lv_obj_t *col = stack(root, LV_FLEX_FLOW_COLUMN, 40);
     lv_obj_set_flex_align(col, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_center(col);
     lv_obj_t *c = box(col, 0, 0, 200, 200, C_FG, -1, 0, 100);
     check(c, 200);
     box(col, 0, 0, 1, 20, -1, -1, 0, 0);
-    text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : mode_is(m, "resize") ? S_MOVED : S_DONE), F128, C_FG, 0);
+    lv_obj_t *title = text(col, T(restored ? S_RESTORED : installer ? S_DONE_INSTALLER : mode_is(m, "resize") ? S_MOVED : S_DONE),
+                           F128, C_FG, portrait ? wrap_w : 0);
+    if (portrait)
+        lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
     if (installer) {
-        lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, 2400);
+        lv_obj_t *l = text(col, T(S_INSTALLER_REBOOT_NOTE), F52, C_MUTED, wrap_w);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     if (countdown > 0) {
@@ -1599,17 +1885,18 @@ static void build_done(const cJSON *m)
         done_countdown = text(col, a, F52, C_MUTED, 0);
     }
     if (reserves_linux(m)) {
-        lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, 2400);
+        lv_obj_t *l = text(col, T(S_LINUX_LATER), F44, C_MUTED, wrap_w);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     const char *note = jstr(m, "note");
     int slot_b = note && !strcmp(note, "slot-b");
     if (note) {
-        lv_obj_t *l = text(col, T(slot_b ? S_SLOT_B : S_UNMARKED), F44, C_AMBER, 2400);
+        lv_obj_t *l = text(col, slot_b ? text_slot_b() : text_unmarked(), F44, C_AMBER, wrap_w);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
     }
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    done_reboot = button(col, 720, 150, T(slot_b || installer ? S_REBOOT_MENU : restored ? S_REBOOT_ANDROID : S_REBOOT),
+    done_reboot = button(col, portrait ? W - 2 * M : 720, 150,
+                         T(slot_b || installer ? S_REBOOT_MENU : restored ? S_REBOOT_ANDROID : S_REBOOT),
                          1, on_reboot, NULL);
 }
 
@@ -1618,43 +1905,64 @@ static void build_done(const cJSON *m)
 static void build_error(const cJSON *m)
 {
     char a[512];
-    lv_obj_t *card = box(root, 0, 0, 2200, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
-    lv_obj_set_style_pad_all(card, 96, 0);
+    int card_w = portrait ? W - 2 * M : 2200;
+    int card_pad = portrait ? 56 : 96;
+    int inner_w = card_w - 2 * card_pad;
+    lv_obj_t *card = box(root, 0, 0, card_w, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
+    lv_obj_set_style_pad_all(card, card_pad, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 28, 0);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
-    text(card, T(S_ERR_TITLE), F96, C_FG, 0);
+    text(card, T(S_ERR_TITLE), F96, C_FG, portrait ? inner_w : 0);
     snprintf(a, sizeof a, T(S_ERR_STEP), name_of(STEP_NAMES, jstr(m, "step")));
-    text(card, a, F52, C_AMBER, 0);
+    text(card, a, F52, C_AMBER, portrait ? inner_w : 0);
     const char *detail = jstr(m, "detail");
     if (detail && *detail) {
-        lv_obj_t *d = box(card, 0, 0, 2008, LV_SIZE_CONTENT, C_WELL, -1, 0, 24);
-        lv_obj_set_style_pad_all(d, 40, 0);
-        text(d, detail, F44, C_FG, 1928);
+        int dpad = portrait ? 32 : 40;
+        lv_obj_t *d = box(card, 0, 0, inner_w, LV_SIZE_CONTENT, C_WELL, -1, 0, 24);
+        lv_obj_set_style_pad_all(d, dpad, 0);
+        text(d, detail, F44, C_FG, inner_w - 2 * dpad);
     }
     const char *log = jstr(m, "log");
-    if (log)
-        snprintf(a, sizeof a, T(S_ERR_HELP_LOG), log);
-    else
-        snprintf(a, sizeof a, "%s", T(S_ERR_HELP));
-    text(card, a, F44, C_MUTED, 2008);
+    if (log) {
+        if (!strcmp(brand_repo, REPO_URL))
+            snprintf(a, sizeof a, T(S_ERR_HELP_LOG), log);
+        else
+            snprintf(a, sizeof a,
+                     lang ? "Please open an issue at %s/issues and attach %s from the ESP partition."
+                          : "请到 %s/issues 提 Issue，并附上 ESP 分区里的 %s。",
+                     brand_repo, log);
+    } else {
+        if (!strcmp(brand_repo, REPO_URL))
+            snprintf(a, sizeof a, "%s", T(S_ERR_HELP));
+        else
+            snprintf(a, sizeof a,
+                     lang ? "Please open an issue at %s/issues with the reason above."
+                          : "请到 %s/issues 提 Issue，写上上面的原因。",
+                     brand_repo);
+    }
+    text(card, a, F44, C_MUTED, inner_w);
     box(card, 0, 0, 1, 40, -1, -1, 0, 0);
-    lv_obj_t *row = stack(card, LV_FLEX_FLOW_ROW, 40);
-    button(row, 480, 150, T(S_RETRY), 1, on_action, "back");
-    button(row, 400, 150, T(S_POWEROFF), 0, on_poweroff, NULL);
+    lv_obj_t *row = stack(card, LV_FLEX_FLOW_ROW, portrait ? 28 : 40);
+    int bw = portrait ? (inner_w - 28) / 2 : 0;
+    button(row, portrait ? bw : 480, 150, T(S_RETRY), 1, on_action, "back");
+    button(row, portrait ? bw : 400, 150, T(S_POWEROFF), 0, on_poweroff, NULL);
 }
 
 /* ---- host busy ---- */
 
 static void build_host_busy(void)
 {
-    lv_obj_t *card = box(root, 0, 0, 2200, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
-    lv_obj_set_style_pad_all(card, 96, 0);
+    int card_w = portrait ? W - 2 * M : 2200;
+    int card_pad = portrait ? 56 : 96;
+    int inner_w = card_w - 2 * card_pad;
+    lv_obj_t *card = box(root, 0, 0, card_w, LV_SIZE_CONTENT, C_IDLE, C_BDR, 2, 40);
+    lv_obj_set_style_pad_all(card, card_pad, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(card, 28, 0);
     lv_obj_align(card, LV_ALIGN_CENTER, 0, 10);
-    text(card, T(S_HOST_BUSY_TITLE), F96, C_FG, 2008);
-    text(card, T(S_HOST_BUSY_NOTE), F52, C_MUTED, 2008);
+    text(card, text_host_busy(), F96, C_FG, inner_w);
+    text(card, T(S_HOST_BUSY_NOTE), F52, C_MUTED, inner_w);
 }
 
 /* ---- charging ---- */
@@ -1664,7 +1972,9 @@ static void both(lv_obj_t *col, int s, int font, uint32_t color)
 {
     char a[128];
     snprintf(a, sizeof a, "%s  ·  %s", STR[s][0], STR[s][1]);
-    text(col, a, font, color, 0);
+    lv_obj_t *l = text(col, a, font, color, portrait ? W - 2 * M : 0);
+    if (portrait)
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
 }
 
 static void build_charging(const cJSON *m)
@@ -1682,7 +1992,7 @@ static void build_charging(const cJSON *m)
     else if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(m, "charging")))
         both(col, S_PLUGGED, F64, C_FG);
     box(col, 0, 0, 1, 60, -1, -1, 0, 0);
-    both(col, S_PRESS_POWER, F52, C_MUTED);
+    both(col, S_PRESS_POWER, portrait ? F44 : F52, C_MUTED);
 }
 
 /* ---- dispatch ---- */
@@ -1836,8 +2146,13 @@ int ui_init(lv_display_t *disp, const char *font_path, int english)
         fprintf(stderr, "cannot read font %s\n", font_path ? font_path : "(none)");
         return -1;
     }
+    scr_w = lv_display_get_horizontal_resolution(disp);
+    scr_h = lv_display_get_vertical_resolution(disp);
+    portrait = scr_h > scr_w;
+    margin_x = portrait ? 72 : 200;
+    const int *fpx = portrait ? FONT_PX_PORT : FONT_PX_LAND;
     for (int i = 0; i < F_COUNT; i++)
-        font[i] = lv_tiny_ttf_create_data_ex(data, size, FONT_PX[i], LV_FONT_KERNING_NORMAL, 256);
+        font[i] = lv_tiny_ttf_create_data_ex(data, size, fpx[i], LV_FONT_KERNING_NORMAL, 256);
 
     root = lv_display_get_screen_active(disp);
     lv_obj_set_scrollable(root, false);

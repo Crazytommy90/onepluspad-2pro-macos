@@ -1957,6 +1957,12 @@ run = 'boot/installer/ui/test-protocol "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}/o
 timeout = 900
 
 [[test]]
+name = "installer-ui-portrait"
+paths = ["boot/installer/ui/", "pins/installer-ui.lock.toml"]
+run = 'boot/installer/ui/test-portrait "$OUT" "${XDG_CACHE_HOME:-$HOME/.cache}/onepluspad-2pro-macos/installer-ui"'
+timeout = 900
+
+[[test]]
 name = "installer-charging"
 paths = ["boot/installer/ui/charging.c", "boot/installer/ui/charging.h", "tests/installer/test_charging.c"]
 run = '''

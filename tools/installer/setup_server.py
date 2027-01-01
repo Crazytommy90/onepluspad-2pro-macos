@@ -759,9 +759,19 @@ class Server(tablet.Events):
         return self.mode != 'update' or bool(self.change) or not self.probe.update_held()
 
 
+def ui_command(release):
+    """Arguments carrying the board's product name and repository from release.json."""
+    cmd = [UI]
+    for key, flag in (('product_zh', '--product-zh'), ('product_en', '--product-en'), ('repo', '--repo')):
+        value = (release or {}).get(key)
+        if value:
+            cmd += [flag, str(value)]
+    return cmd
+
+
 def main():
     release = json.loads(RELEASE.read_text()) if RELEASE.is_file() else {}
-    ui = subprocess.Popen([UI], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+    ui = subprocess.Popen(ui_command(release), stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
 
     def send(line):
         ui.stdin.write(line + '\n')

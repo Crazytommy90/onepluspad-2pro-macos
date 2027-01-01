@@ -5,6 +5,13 @@
 #include "lvgl.h"
 #include "cJSON.h"
 
+struct ui_brand {
+    const char *product_zh;
+    const char *product_en;
+    const char *repo;
+};
+
+void ui_set_brand(const struct ui_brand *brand);
 int ui_init(lv_display_t *disp, const char *font_path, int english);
 /* Draws the screen named by msg's "screen"; takes ownership of msg. */
 void ui_show(cJSON *msg);

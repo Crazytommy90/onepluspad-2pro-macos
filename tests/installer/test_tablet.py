@@ -3036,6 +3036,19 @@ class Confirmed(InstalledTablet):
         store.pages = pages
         self.assertEqual(seen, [(t.macos().name, store.block(disk.main_window()) * page, disk.geometry(pages * page)[1][1])])
 
+    def test_ui_command_reads_brand_from_release_json(self):
+        self.assertEqual(setup.ui_command({}), [setup.UI])
+        self.assertEqual(
+            setup.ui_command({
+                'product_zh': '一加 13',
+                'product_en': 'OnePlus 13',
+                'repo': 'github.com/yzddmr6/oneplus13-macos',
+                'ignored': True,
+            }),
+            [setup.UI, '--product-zh', '一加 13', '--product-en', 'OnePlus 13',
+             '--repo', 'github.com/yzddmr6/oneplus13-macos'],
+        )
+
 
 if __name__ == '__main__':
     unittest.main()

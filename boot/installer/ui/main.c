@@ -30,8 +30,8 @@
 #include <linux/input.h>
 #endif
 
-#define SCREEN_W 3392
-#define SCREEN_H 2400
+static int screen_w = 3392;
+static int screen_h = 2400;
 
 static int headless;
 static uint32_t fake_ms;
@@ -77,16 +77,16 @@ static void write_shot(const char *path)
         fprintf(stderr, "cannot write %s: %s\n", path, strerror(errno));
         return;
     }
-    fprintf(f, "P6\n%d %d\n255\n", SCREEN_W, SCREEN_H);
-    uint8_t *row = malloc(SCREEN_W * 3);
-    for (int y = 0; y < SCREEN_H; y++) {
-        const uint8_t *src = shot_buf + (size_t)y * SCREEN_W * 4;
-        for (int x = 0; x < SCREEN_W; x++) {
+    fprintf(f, "P6\n%d %d\n255\n", screen_w, screen_h);
+    uint8_t *row = malloc((size_t)screen_w * 3);
+    for (int y = 0; y < screen_h; y++) {
+        const uint8_t *src = shot_buf + (size_t)y * (size_t)screen_w * 4;
+        for (int x = 0; x < screen_w; x++) {
             row[x * 3] = src[x * 4 + 2];
             row[x * 3 + 1] = src[x * 4 + 1];
             row[x * 3 + 2] = src[x * 4];
         }
-        fwrite(row, 1, SCREEN_W * 3, f);
+        fwrite(row, 1, (size_t)screen_w * 3, f);
     }
     free(row);
     fclose(f);
@@ -242,9 +242,9 @@ static void device_init(void)
     }
     /* The kernel's panel driver looks up its backlight after it attached: a display that starts within that call stays dark. */
     light(1);
-    /* The panel scans 3392x2400 landscape; rotate a portrait framebuffer to it. */
-    int32_t w = lv_display_get_horizontal_resolution(disp), h = lv_display_get_vertical_resolution(disp);
-    lv_display_rotation_t rot = (w < h) ? LV_DISPLAY_ROTATION_90 : LV_DISPLAY_ROTATION_0;
+    /* Keep the framebuffer's native orientation (landscape panels stay landscape, portrait panels stay portrait);
+     * ERHAI_UI_ROTATE overrides it when a panel scans rotated from its viewing orientation. */
+    lv_display_rotation_t rot = LV_DISPLAY_ROTATION_0;
     const char *r = getenv("ERHAI_UI_ROTATE");
     if (r)
         rot = (lv_display_rotation_t)((atoi(r) / 90) & 3);
@@ -313,9 +313,9 @@ static int charge(void)
 
 static void headless_init(void)
 {
-    disp = lv_display_create(SCREEN_W, SCREEN_H);
+    disp = lv_display_create(screen_w, screen_h);
     lv_display_set_color_format(disp, LV_COLOR_FORMAT_XRGB8888);
-    size_t size = (size_t)SCREEN_W * SCREEN_H * 4;
+    size_t size = (size_t)screen_w * (size_t)screen_h * 4;
     shot_buf = malloc(size);
     lv_display_set_buffers(disp, shot_buf, NULL, size, LV_DISPLAY_RENDER_MODE_DIRECT);
     lv_display_set_flush_cb(disp, headless_flush);
@@ -327,28 +327,43 @@ static void headless_init(void)
 
 static void usage(void)
 {
-    fprintf(stderr, "usage: erhai-installer-ui [--headless | --charging] [--lang zh|en] [--font FILE]\n");
+    fprintf(stderr, "usage: erhai-installer-ui [--headless | --charging] [--size WxH] [--lang zh|en] [--font FILE]"
+                    " [--product-zh STR] [--product-en STR] [--repo STR]\n");
     exit(2);
 }
 
 int main(int argc, char **argv)
 {
     const char *lang = "zh", *font = NULL;
+    struct ui_brand brand = { 0 };
     int charging = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--headless"))
             headless = 1;
         else if (!strcmp(argv[i], "--charging"))
             charging = 1;
-        else if (!strcmp(argv[i], "--lang") && i + 1 < argc)
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (sscanf(argv[++i], "%dx%d", &w, &h) != 2 || w < 480 || h < 480 || w > 8192 || h > 8192)
+                usage();
+            screen_w = w;
+            screen_h = h;
+        } else if (!strcmp(argv[i], "--lang") && i + 1 < argc)
             lang = argv[++i];
         else if (!strcmp(argv[i], "--font") && i + 1 < argc)
             font = argv[++i];
+        else if (!strcmp(argv[i], "--product-zh") && i + 1 < argc)
+            brand.product_zh = argv[++i];
+        else if (!strcmp(argv[i], "--product-en") && i + 1 < argc)
+            brand.product_en = argv[++i];
+        else if (!strcmp(argv[i], "--repo") && i + 1 < argc)
+            brand.repo = argv[++i];
         else
             usage();
     }
     if (headless && charging)
         usage();
+    ui_set_brand(&brand);
     lv_init();
     lv_tick_set_cb(tick_ms);
     if (headless)

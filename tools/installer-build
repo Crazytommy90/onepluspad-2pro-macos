@@ -81,6 +81,10 @@ import runpy, sys
 sys.path.insert(0, '/opt/erhai/src/tools/installer')
 import setup_server, tablet
 runpy.run_path('/opt/erhai/src/tools/build-support/tablet.py')['preflight']()
+desktop = runpy.run_path('/opt/erhai/src/tools/build-support/desktop.py')
+list(desktop['firmware_entries']())
+list(desktop['driver_firmware']())
+runpy.run_path('/opt/erhai/src/tools/build-support/wifi.py')['firmware']()
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 AESGCM(bytes(32)).encrypt(bytes(12), b'', b'')
 '''
@@ -161,13 +165,15 @@ def runnable(root):
                 raise ValueError(f'{path.relative_to(root)}: interpreter {" or ".join(choices)} missing')
 
 
-def smoke(root, qemu, cache, jobs):
+def smoke(root, qemu, cache, jobs, *, board_dir=None):
     """Run the image's arm64 user space on this host under qemu-user, ROOT standing for /: Python loads the installer
     (PYTHON_CHECK), every script of the environment starts through its own interpreter line (Python ones print --help,
     shell ones parse with -n), every program prints its version or usage (PROBES), mkfs.fat makes an ESP. qemu-user does not follow an exec
     into another arm64 program, so env's lookup of its program is done here, as env does it on PATH. CACHE holds
     Python's compiled modules across the runs, outside the image."""
     env = {'PATH': '/bin:/usr/bin', 'LC_ALL': 'C', 'HOME': '/tmp', 'PYTHONPYCACHEPREFIX': str(cache)}
+    if board_dir:
+        env['BOARD_DIR'] = str(board_dir)
 
     def run(program, *args):
         result = subprocess.run([qemu, '-L', root, root / program, *args], env=env, stdin=subprocess.DEVNULL,
@@ -291,8 +297,8 @@ def same_config(kernel, tree):
 
 
 def modules(work):
-    """MODULES, and linux-apfs-rw where WORK has it, built against the released kernel: its source at the pinned commit,
-    the configuration the Image carries (IKCONFIG) and its release string."""
+    """MODULES, linux-apfs-rw, and any out-of-tree modules under extra-modules/* where WORK has them, built against the
+    released kernel: its source at the pinned commit, the configuration the Image carries (IKCONFIG) and its release string."""
     options = json.loads((work / 'options.json').read_text())
     image = (work / 'Image').read_bytes()
     start = image.index(b'IKCFG_ST') + 8
@@ -330,6 +336,18 @@ def modules(work):
     if apfs.is_dir():
         subprocess.run([*make, f'M={apfs}', 'modules'], check=True, env=env)
         shutil.copyfile(apfs / 'apfs.ko', out / 'apfs.ko')
+    extra = work / 'extra-modules'
+    if extra.is_dir():
+        for mod_dir in sorted(p for p in extra.iterdir() if p.is_dir()):
+            subprocess.run([*make, f'M={mod_dir}', 'modules'], check=True, env=env)
+            built_kos = sorted(mod_dir.glob('*.ko'))
+            if not built_kos:
+                raise RuntimeError(f'extra module {mod_dir.name} produced no .ko files')
+            for ko in built_kos:
+                dest = out / ko.name
+                if dest.exists():
+                    raise RuntimeError(f'extra module {mod_dir.name} collides with existing {ko.name}')
+                shutil.copyfile(ko, dest)
     for ko in out.glob('*.ko'):
         subprocess.run(['aarch64-linux-gnu-strip', '--strip-debug', ko], check=True, env=env)
     (out / 'release').write_text(release + '\n')
@@ -373,18 +391,19 @@ def python(sysroot, root):
     (root / 'usr/lib/ssl/certs').symlink_to('/etc/ssl/certs')
 
 
-def native(work):
+def populate_rootfs(work, root, options, *, extra_applets=(), skip_applets=(), init_source=None):
+    """Populate the common installer stage-2 rootfs shared by board installer builds."""
     sysroot = work / 'sysroot'
-    root = work / 'root'
-    options = json.loads((work / 'options.json').read_text())
     for directory in ('bin', 'lib/aarch64-linux-gnu', 'lib/modules', 'proc', 'sys', 'dev', 'run', 'tmp', 'etc',
                       'usr/share/doc', 'opt/erhai/src'):
         (root / directory).mkdir(parents=True, exist_ok=True)
-    (root / 'usr/lib').mkdir()
+    (root / 'usr/lib').mkdir(exist_ok=True)
     (root / 'usr/lib/aarch64-linux-gnu').symlink_to('../../lib/aarch64-linux-gnu')
     shutil.copy2(sysroot / 'usr/bin/busybox', root / 'bin/busybox')
-    for name in APPLETS:
-        (root / 'bin' / name).symlink_to('busybox')
+    skipped = set(skip_applets)
+    for name in dict.fromkeys((*APPLETS, *extra_applets)):
+        if name not in skipped:
+            (root / 'bin' / name).symlink_to('busybox')
     # At their Ubuntu paths: scripts run under BusyBox's sh, which takes its own applet for a bare name, so they name
     # GNU tools by path (/usr/bin/tar). /bin links put them on PATH.
     for source, name in PROGRAMS.items():
@@ -432,7 +451,8 @@ def native(work):
     shutil.copytree(work / 'ui/licenses', root / 'usr/share/doc/erhai-installer-ui')
     (root / 'bin/erhai-installer-ui').symlink_to('../opt/erhai/ui/erhai-installer-ui')
     installer = REPO / 'boot/installer'
-    for source, target in [('init', 'init'), ('server', 'bin/installer-server'), ('device', 'bin/installer-device'),
+    shutil.copy2(init_source or installer / 'init', root / 'init')
+    for source, target in [('server', 'bin/installer-server'), ('device', 'bin/installer-device'),
                            ('erhai-net', 'bin/erhai-net'), ('erhai-self-image', 'bin/erhai-self-image'),
                            ('installer-mark', 'bin/installer-mark'), ('udhcpc.script', 'etc/udhcpc.script')]:
         shutil.copy2(installer / source, root / target)
@@ -440,19 +460,25 @@ def native(work):
                        ('passwd', 'root:x:0:0:root:/root:/bin/sh\n'), ('group', 'root:x:0:\n')]:
         (root / 'etc' / name).write_text(text)
     (root / 'etc/resolv.conf').symlink_to('/run/resolv.conf')
+    if (work / 'prebuilt.sha256').is_file():
+        shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
+    subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
+                    '-Wl,--build-id=none', installer / 'reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'],
+                   check=True)
+
+
+def native(work):
+    root = work / 'root'
+    options = json.loads((work / 'options.json').read_text())
+    populate_rootfs(work, root, options)
     release = IDENTITY['version']()
     (root / 'opt/erhai/release.json').write_text(json.dumps(dict(
         version=release, macos=runpy.run_path(str(REPO / 'image/macos_release.py'))['release']()['macos'],
         assets=f'{options["release_base"]}/v{release}')) + '\n')
-    if (work / 'prebuilt.sha256').is_file():
-        shutil.copyfile(work / 'prebuilt.sha256', root / 'opt/erhai/prebuilt.sha256')
     board = BOARD['TOML']
     config = BOARD['CONFIG']['installer']
     hook = runpy.run_path(str(REPO / 'tools/boot-hook.py'))
     stage0 = hook['load_board_config'](board)
-    subprocess.run(['clang', '--target=aarch64-linux-gnu', '-nostdlib', '-static', '-fuse-ld=lld', '-Wl,-s',
-                    '-Wl,--build-id=none', installer / 'reboot-bootloader.S', '-o', root / 'bin/reboot-bootloader'],
-                   check=True)
     sdam_header_b64 = base64.b64encode(bytes([stage0['sdam_header_value']])).decode('ascii')
     seconds = options['session_seconds']
     (root / 'etc/installer-board').write_text(

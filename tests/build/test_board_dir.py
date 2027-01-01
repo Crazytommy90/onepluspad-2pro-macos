@@ -225,6 +225,77 @@ class BoardDirectory(unittest.TestCase):
                 self.assertNotEqual(res.returncode, 0)
                 self.assertIn('Invalid [installer] layouts', res.stderr)
 
+    def test_installer_build_populate_rootfs_smoke_and_extra_modules(self):
+        import gzip
+        import runpy
+        from unittest import mock
+        ib = runpy.run_path(str(REPO / 'tools/installer-build'))
+        work = self.root / 'ib-work'
+        sysroot = work / 'sysroot'
+        (sysroot / 'usr/bin').mkdir(parents=True)
+        (sysroot / 'usr/bin/busybox').write_bytes(b'bb')
+        for src in ib['PROGRAMS']:
+            p = sysroot / src
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b'prog')
+        (sysroot / 'usr/lib/aarch64-linux-gnu/ossl-modules').mkdir(parents=True)
+        (sysroot / 'lib/aarch64-linux-gnu').mkdir(parents=True)
+        (work / 'firmware').mkdir()
+        (work / 'modules').mkdir()
+        (work / 'modules/socinfo.ko').write_bytes(b'ko')
+        (work / 'ui/licenses').mkdir(parents=True)
+        (work / 'ui/erhai-installer-ui').write_bytes(b'ui')
+        (work / 'ui/NotoSansCJKsc-Regular.otf').write_bytes(b'font')
+        custom_init = work / 'custom-init'
+        custom_init.write_text('#!/bin/sh\necho custom\n')
+        root = work / 'root'
+        with mock.patch.dict(ib['populate_rootfs'].__globals__, python=lambda _s, _r: None, apfs_tools=lambda _w, _r: None), \
+                mock.patch.object(ib['subprocess'], 'run'):
+            ib['populate_rootfs'](work, root, dict(sources=[], revision='deadbeef'),
+                                  extra_applets=('od',), skip_applets=('reboot', 'poweroff'), init_source=custom_init)
+        self.assertEqual((root / 'init').read_text(), custom_init.read_text())
+        self.assertTrue((root / 'bin/od').is_symlink())
+        self.assertFalse((root / 'bin/reboot').exists())
+        self.assertFalse((root / 'bin/poweroff').exists())
+
+        # smoke() forwards explicit board_dir as BOARD_DIR in the QEMU environment.
+        (root / 'opt/erhai/bin').mkdir(parents=True, exist_ok=True)
+        (root / 'usr/bin/python3').write_bytes(b'py')
+        (root / 'usr/bin/python3').chmod(0o755)
+        seen_envs = []
+
+        def fake_smoke_run(cmd, env=None, **kw):
+            seen_envs.append(dict(env or {}))
+            if 'mkfs.fat' in str(cmd):
+                return subprocess.CompletedProcess(cmd, 0, 'Usage: mkfs.fat\n', '')
+            for name, spec in ib['PROBES'].items():
+                if spec and str(cmd[3]).endswith('/' + name):
+                    return subprocess.CompletedProcess(cmd, 0, spec[1] + '\n', '')
+            return subprocess.CompletedProcess(cmd, 0, 'ok\n', '')
+
+        with mock.patch.object(ib['subprocess'], 'run', side_effect=fake_smoke_run):
+            ib['smoke'](root, Path('/bin/true'), work / 'cache', 1, board_dir='/opt/erhai/board-repo/board')
+        self.assertTrue(seen_envs and all(e.get('BOARD_DIR') == '/opt/erhai/board-repo/board' for e in seen_envs))
+
+        # modules() rejects extra-modules producing zero .ko files or colliding with existing .ko names.
+        for case, create_ko, msg in (('empty', None, 'produced no .ko files'), ('collide', 'socinfo.ko', 'collides with existing')):
+            with self.subTest(extra_modules=case):
+                mwork = self.root / f'mod-{case}'
+                (mwork / 'options.json').parent.mkdir(parents=True)
+                (mwork / 'options.json').write_text(json.dumps(dict(jobs=1)))
+                cfg = b'CONFIG_LOCALVERSION="-erhai"\n'
+                (mwork / 'Image').write_bytes(b'Linux version 6.18.0-erhai ' + b'IKCFG_ST' + gzip.compress(cfg) + b'IKCFG_ED')
+                (mwork / 'kobj/include/config').mkdir(parents=True)
+                (mwork / 'kobj/include/config/kernel.release').write_text('6.18.0-erhai\n')
+                (mwork / 'kobj/drivers/soc/qcom').mkdir(parents=True)
+                (mwork / 'kobj/drivers/soc/qcom/socinfo.ko').write_bytes(b'ko')
+                mod_dir = mwork / 'extra-modules/touch'
+                mod_dir.mkdir(parents=True)
+                if create_ko:
+                    (mod_dir / create_ko).write_bytes(b'ko')
+                with mock.patch.object(ib['subprocess'], 'run'), self.assertRaisesRegex(RuntimeError, msg):
+                    ib['modules'](mwork)
+
 
 if __name__ == '__main__':
     unittest.main()

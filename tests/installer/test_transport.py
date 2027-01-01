@@ -388,6 +388,42 @@ class TransportTest(unittest.TestCase):
             stty_entries = stty_log.read_text().splitlines()
             self.assertEqual(stty_entries, [f'{proc.pid} raw -echo', f'{proc.pid} raw -echo'])
 
+    def test_local_fastboot_unlocks_target_lun_and_partition_node(self):
+        with tempfile.TemporaryDirectory(prefix='erhai-local-fb-') as tmp:
+            root = Path(tmp)
+            uevent = root / 'sys/class/block/sde1/uevent'
+            uevent.parent.mkdir(parents=True)
+            uevent.write_text('DEVNAME=sde1\nPARTNAME=boot_a\n')
+            dev = root / 'dev/sde1'
+            dev.parent.mkdir(parents=True)
+            dev.write_bytes(b'\0' * 4096)
+            img = root / 'boot.img'
+            img.write_bytes(b'BOOT' + b'\0' * 4092)
+
+            ran = []
+
+            class StubShell(transport.LocalSerial):
+                def run(self, command, **kwargs):
+                    ran.append(command)
+                    return ''
+
+            fb = transport.LocalFastboot(StubShell(root), '/dev/erhai-disk')
+            fb.erase('boot_a')
+            self.assertEqual(ran, [
+                'blockdev --setrw /dev/sde',
+                'blockdev --setrw /dev/sde1',
+                'blkdiscard /dev/sde1',
+                'blockdev --setro /dev/sde',
+            ])
+            ran.clear()
+            fb.flash('boot_a', img)
+            self.assertEqual(ran, [
+                'blockdev --setrw /dev/sde',
+                'blockdev --setrw /dev/sde1',
+                'blockdev --setro /dev/sde',
+            ])
+            self.assertEqual(dev.read_bytes(), img.read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -407,12 +407,21 @@ class LocalFastboot:
         node = re.search(r'^DEVNAME=(\S+)$', self.sysfs(name).joinpath('uevent').read_text(), re.M)[1]
         return '/dev/' + node
 
+    def _with_writable(self, device, action):
+        whole = re.sub(r'[0-9]+$', '', device)
+        for target in dict.fromkeys((whole, device)):
+            self.shell.run('blockdev --setrw ' + quote(target))
+        try:
+            return action()
+        finally:
+            if os.path.realpath(str(self.shell.path(whole))) != os.path.realpath(str(self.shell.path(self.disk))):
+                self.shell.run('blockdev --setro ' + quote(whole))
+
     def erase(self, name):
-        self.shell.run('blockdev --setrw ' + self.disk)
-        self.shell.run('blkdiscard ' + quote(self.device(name)))
+        device = self.device(name)
+        self._with_writable(device, lambda: self.shell.run('blkdiscard ' + quote(device)))
 
     def flash(self, name, path):
-        self.shell.run('blockdev --setrw ' + self.disk)
         device = self.device(name)
-        print(f'LOCAL flash {name} ({device}): {sparse_write(path, self.shell.path(device))} bytes written and read back',
-              flush=True)
+        written = self._with_writable(device, lambda: sparse_write(path, self.shell.path(device)))
+        print(f'LOCAL flash {name} ({device}): {written} bytes written and read back', flush=True)

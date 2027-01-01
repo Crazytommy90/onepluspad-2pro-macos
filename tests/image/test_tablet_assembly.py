@@ -583,5 +583,26 @@ class UpdateStagingCleanup(unittest.TestCase):
             self.assertTrue((out / 'VERSION').is_file())
 
 
+class BootFiles(unittest.TestCase):
+    def test_boot_files_skips_abl_dtb_when_board_has_none(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output, dest = root / 'out', root / 'dest'
+            (output / 'boot-inputs').mkdir(parents=True)
+            build = dict(
+                has_boot_device_tree=lambda: False,
+                digest=lambda _p: (_ for _ in ()).throw(AssertionError('read dtb')),
+                boot_arguments=lambda *_a, **_kw: '',
+            )
+            layout = dict(main=dict(volumes=[dict(role=1, uuid='11111111-1111-1111-1111-111111111111')]))
+            cmds = []
+            with mock.patch.object(TABLET['subprocess'], 'run', side_effect=lambda cmd, **kw: cmds.append(cmd)):
+                TABLET['boot_files'](build, output, root / 'anchor', root / 'inv', root / 'seed', root / 'trust',
+                                     root / 'proj', layout, dest, 'a phone')
+            self.assertEqual(len(cmds), 1)
+            self.assertNotIn('--dtb', cmds[0])
+            self.assertNotIn('--abl-splash-region', cmds[0])
+
+
 if __name__ == '__main__':
     unittest.main()

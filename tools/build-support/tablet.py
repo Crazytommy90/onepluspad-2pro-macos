@@ -503,13 +503,16 @@ def base_collection(kernelcache, output):
 def boot_files(build, output, anchor, inventory, seed, trust, project, layout, destination, product):
     """BOOT.BIN and the boot_a image of the ESP route (tools/build pack_boot --esp, the parts from the prebuilt archives)."""
     names = runpy.run_path(str(REPO / 'tools/boot-build-kc.py'))
-    abl = output / 'boot-inputs/erhai-abl.dtb'
-    if build['digest'](abl) != build['PIN']['linux_boot']['dtb_sha256']:
-        raise ValueError(f'{abl}: not the pinned bootloader DTB')
+    dtb_args = []
+    if build['has_boot_device_tree']():
+        abl = output / 'boot-inputs/erhai-abl.dtb'
+        if build['digest'](abl) != build['PIN']['linux_boot']['dtb_sha256']:
+            raise ValueError(f'{abl}: not the pinned bootloader DTB')
+        dtb_args = ['--dtb', abl, '--abl-splash-region']
     system = next(v for v in layout['main']['volumes'] if v['role'] == 1)
     destination.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, REPO / 'tools/boot-build-kc.py', '--kc', output / 'kernelcollection-persistent.bin',
-                    '--fd', output / 'erhai-esp.fd', '--dtb', abl, '--abl-splash-region',
+                    '--fd', output / 'erhai-esp.fd', *dtb_args,
                     '--shim', output / 'boot-inputs' / names['ESP_SHIM'], '--board-dtb', output / 'boot-inputs' / names['BOARD_DTB'],
                     '--root-image', anchor, '--trust-inventory', inventory, '--root-volume-uuid', system['uuid'],
                     '--data-seed', seed, '--trust-cache', trust, '--project-image', project,
